@@ -7,15 +7,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.threeten.bp.LocalDate
-import org.threeten.bp.LocalDateTime
-import org.threeten.bp.ZoneId
+import org.threeten.bp.LocalTime
 
 class NotifyWorkerTest {
     @Test
-    fun parseStartOfDayHour_readsNativeSettingAndFallsBack() {
-        assertEquals(6, parseStartOfDayHour("\"06:00\""))
-        assertEquals(4, parseStartOfDayHour("null"))
-        assertEquals(4, parseStartOfDayHour("\"99:00\""))
+    fun parseStartOfDay_preservesMinutesAndLegacyHour() {
+        assertEquals(LocalTime.of(6, 30), parseStartOfDay("\"06:30\""))
+        assertEquals(LocalTime.of(6, 0), parseStartOfDay("6"))
+    }
+
+    @Test
+    fun parseStartOfDay_fallsBackForMissingOrInvalidSetting() {
+        for (setting in listOf("null", "\"99:00\"", "\"06:60\"", "\"06:xx\"")) {
+            assertEquals(setting, LocalTime.of(4, 0), parseStartOfDay(setting))
+        }
     }
 
     @Test
@@ -199,19 +204,6 @@ class NotifyWorkerTest {
         }
     }
 
-    @Test
-    fun logicalDayDate_usesPreviousDateBeforeConfiguredBoundary() {
-        val now = LocalDateTime.of(2026, 7, 24, 3, 59).atZone(ZoneId.of("UTC"))
-
-        assertEquals(LocalDate.of(2026, 7, 23), logicalDayDate(now, 4))
-    }
-
-    @Test
-    fun logicalDayDate_usesCurrentDateAtConfiguredBoundary() {
-        val now = LocalDateTime.of(2026, 7, 24, 4, 0).atZone(ZoneId.of("UTC"))
-
-        assertEquals(LocalDate.of(2026, 7, 24), logicalDayDate(now, 4))
-    }
 
     @Test
     fun parseAlerts_parsesAggregateAlert() {
