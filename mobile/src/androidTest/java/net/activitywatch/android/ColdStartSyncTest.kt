@@ -37,7 +37,7 @@ class ColdStartSyncTest {
             it.service.className == BackgroundService::class.java.name
         }
         assertFalse("Foreground service must not assist cold sync", foregroundServerRunning())
-        val wasListening = try { Socket("127.0.0.1", BuildConfig.SERVER_PORT).use { true } }
+        val wasListening = try { Socket("127.0.0.1", ServerPort.value).use { true } }
             catch (_: java.io.IOException) { false }
         assertFalse("Test must start with local server absent", wasListening)
         val work = OneTimeWorkRequestBuilder<SyncWorker>().build()

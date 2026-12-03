@@ -6,13 +6,16 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal fun syncServerInfoUrl(apiKey: String): URL =
+    URL(buildDashboardUrl("http://127.0.0.1:${ServerPort.value}/api/0/info", apiKey))
+
 /** Run on the sync executor, whose lifetime is owned by WorkManager on cold starts. */
 internal fun ensureSyncServer(context: Context) {
     // Match the foreground path: configure auth before Rust reads config.toml.
     val apiKey = synchronized(BackgroundService.sanitizedMigrationLock) {
         ensureDashboardApiKey(context)
     }
-    val url = URL(buildDashboardUrl("http://127.0.0.1:${BuildConfig.SERVER_PORT}/api/0/info", apiKey))
+    val url = syncServerInfoUrl(apiKey)
     awaitSyncServer(
         start = {
             val rust = RustInterface(context)
@@ -34,7 +37,7 @@ internal fun ensureSyncServer(context: Context) {
             }
         },
     )
-    Log.i("SyncInterface", "Local server ready for sync on port ${BuildConfig.SERVER_PORT}")
+    Log.i("SyncInterface", "Local server ready for sync on port ${ServerPort.value}")
 }
 
 /** Called under the same lock on both foreground and worker startup paths. */
