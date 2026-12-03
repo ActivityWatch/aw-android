@@ -257,8 +257,12 @@ class WebWatcher : AccessibilityService() {
                 handleUrl(newUrl, newBrowser = browser)
             }
 
-            event.source?.let { source ->
+            // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
+            // find the title beneath event.source. Read only this browser's active root.
+            val titleRoot = if (browser in GECKO_BROWSER_PACKAGES) rootInActiveWindow else event.source
+            titleRoot?.let { source ->
                 try {
+                    if (browser in GECKO_BROWSER_PACKAGES && source.packageName?.toString() != browser) return@let
                     when (val delay = titleGate.delayBeforeLookup(browser, sessionTracker.hasTitle)) {
                         null -> {}
                         0L -> lookUpTitle(source)
@@ -357,21 +361,13 @@ class WebWatcher : AccessibilityService() {
         }
     }
 
-    // TODO(maintainer): this never finds a match for Firefox, so its page title is never
-    // captured (logged events show title:""). Confirmed live on-device (2026-07-01, Fenix,
-    // GeckoView content): dumping the full accessibility tree of rootInActiveWindow while a
-    // real page was loaded showed `browserLayout` has exactly 3 children - a ComposeView
-    // (whose only child had zero further descendants), an unexplained childless node with a
-    // null className, and the toolbar (composable_toolbar, which is where ADDRESSBAR_URL_BOX
-    // lives - see extractFirefoxUrl above). The page content is not a descendant of this
-    // window's root at all, so no restructuring of findWebView's search root will find it.
-    // GeckoView most likely exposes its content as a *separate* accessibility window rather
-    // than as nodes within this one. Fixing this needs AccessibilityService#getWindows() to
-    // be enumerated to find the window that hosts GeckoView's content (if any - it's also
-    // possible the title isn't exposed as an accessibility node at all, e.g. only via a
-    // window title property), which is a bigger change than this function's shape allows for.
+    // Firefox 160 exposes the page title on a WebView under the window root.
+    // Older versions may expose none. Never search inside page content when its
+    // WebView has no title: page size must not turn a title retry into an ANR.
     private fun findWebView(info: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-        findNode(info) { it.className == "android.webkit.WebView" && it.text != null }
+        findNode(info, descendInto = { it.className != "android.webkit.WebView" }) {
+            it.className == "android.webkit.WebView" && it.text != null
+        }
 
     // Dumps the accessibility tree to logcat at debug level, rate-limited to once per minute
     // per browser. Helps diagnose URL extraction failures when adding support for new browsers
@@ -440,6 +436,10 @@ class WebWatcher : AccessibilityService() {
     companion object {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
+
+        internal val GECKO_BROWSER_PACKAGES = setOf(
+            "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
+        )
 
         internal val KNOWN_BROWSER_PACKAGES = setOf(
             "com.android.chrome",

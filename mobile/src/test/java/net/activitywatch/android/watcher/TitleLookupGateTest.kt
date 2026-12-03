@@ -2,7 +2,7 @@ package net.activitywatch.android.watcher
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
+
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,8 +44,10 @@ class TitleLookupGateTest {
     }
 
     @Test
-    fun firefoxIsNeverLookedUp() {
-        assertNull(gate.delayBeforeLookup(TitleLookupGate.FIREFOX_PACKAGE, hasTitle = false))
+    fun firefoxUsesTheSameBoundedRetryInterval() {
+        assertEquals(0L, gate.delayBeforeLookup(TitleLookupGate.FIREFOX_PACKAGE, hasTitle = false))
+        clock += 100
+        assertEquals(TITLE_LOOKUP_MS - 100, gate.delayBeforeLookup(TitleLookupGate.FIREFOX_PACKAGE, hasTitle = false))
     }
 
     @Test
