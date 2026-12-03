@@ -262,9 +262,10 @@ class WebWatcher : AccessibilityService() {
             val titleRoot = if (browser in GECKO_BROWSER_PACKAGES) rootInActiveWindow else event.source
             titleRoot?.let { source ->
                 try {
+                    if (browser in GECKO_BROWSER_PACKAGES && source.packageName?.toString() != browser) return@let
                     when (val delay = titleGate.delayBeforeLookup(browser, sessionTracker.hasTitle)) {
                         null -> {}
-                        0L -> if (browser !in GECKO_BROWSER_PACKAGES || source.packageName?.toString() == browser) lookUpTitle(source)
+                        0L -> lookUpTitle(source)
                         else -> scheduleTitleLookup(browser, delay)
                     }
                 } finally {

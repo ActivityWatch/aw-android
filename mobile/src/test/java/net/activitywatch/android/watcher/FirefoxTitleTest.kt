@@ -96,6 +96,39 @@ class FirefoxTitleTest {
     }
 
     @Test
+    fun `another browsers active root does not consume the Firefox title lookup interval`() {
+        val foreignRoot = AccessibilityNodeInfo.obtain().apply {
+            packageName = "com.android.chrome"
+            className = "android.webkit.WebView"
+            text = "Wrong title"
+        }
+        val firefoxRoot = AccessibilityNodeInfo.obtain().apply { packageName = browser }
+        val page = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            text = "Page A"
+        }
+        shadowOf(firefoxRoot).addChild(page)
+        val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
+            .apply { isAccessible = true }.get(service) as BrowserSessionTracker
+        tracker.handleUrl("example.org/a", browser)
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+            packageName = browser
+        }
+        val method = WebWatcher::class.java.getDeclaredMethod(
+            "processBrowserEvent", String::class.java, AccessibilityEvent::class.java,
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+
+        shadowOf(service).setRootInActiveWindow(foreignRoot)
+        method.invoke(service, browser, event, false)
+        // No clock advance or scheduled retry: the rejected root was not a lookup.
+        shadowOf(service).setRootInActiveWindow(firefoxRoot)
+        method.invoke(service, browser, event, false)
+
+        assertEquals("Page A", tracker.handleUrl(null, null)!!.title)
+    }
+
+    @Test
     fun `another browsers active root cannot supply the Firefox title`() {
         val root = AccessibilityNodeInfo.obtain().apply {
             packageName = "com.android.chrome"
