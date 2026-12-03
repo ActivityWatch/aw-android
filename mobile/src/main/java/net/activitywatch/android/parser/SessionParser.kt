@@ -6,6 +6,7 @@ import android.content.Context
 import android.util.Log
 import net.activitywatch.android.data.*
 import net.activitywatch.android.utils.SessionUtils
+import net.activitywatch.android.utils.attributedPackage
 import org.threeten.bp.DateTimeUtils
 import org.threeten.bp.Instant
 import java.util.*
@@ -115,7 +116,7 @@ class SessionParser(private val context: Context) {
                     UsageEvent(
                         eventType = event.eventType,
                         timeStamp = event.timeStamp,
-                        packageName = event.packageName ?: "",
+                        packageName = attributedPackage(event),
                         className = event.className ?: ""
                     )
                 )
@@ -175,7 +176,7 @@ class SessionParser(private val context: Context) {
                     UsageEvent(
                         eventType = event.eventType,
                         timeStamp = event.timeStamp,
-                        packageName = event.packageName ?: "",
+                        packageName = attributedPackage(event),
                         className = event.className ?: ""
                     )
                 )
