@@ -17,6 +17,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.threeten.bp.LocalDateTime
+import org.threeten.bp.OffsetDateTime
+import org.threeten.bp.ZoneId
+import org.threeten.bp.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -55,7 +59,10 @@ class NotifyWorkerExecutionTest {
         }
     }
 
-    private fun runWorker(backend: FakeBackend): ListenableWorker.Result {
+    private fun runWorker(
+        backend: FakeBackend,
+        now: (ZoneId) -> ZonedDateTime = { ZonedDateTime.now(it) },
+    ): ListenableWorker.Result {
         val context = RuntimeEnvironment.getApplication()
         val executor = Executors.newSingleThreadExecutor()
         try {
@@ -65,7 +72,7 @@ class NotifyWorkerExecutionTest {
                         appContext: Context,
                         workerClassName: String,
                         workerParameters: WorkerParameters,
-                    ): ListenableWorker = NotifyWorker(appContext, workerParameters, backend)
+                    ): ListenableWorker = NotifyWorker(appContext, workerParameters, backend, now)
                 })
                 .build()
             return worker.doWork()
@@ -135,14 +142,35 @@ class NotifyWorkerExecutionTest {
     }
 
     @Test
-    fun activityQueryPreservesStartOfDayMinutes() {
+    fun activityQueryAndDedupUsePreviousDayBeforeStartOfDay() {
+        val now = LocalDateTime.of(2026, 12, 3, 4, 15)
+        val frozenNow = { zone: ZoneId -> now.atZone(zone) }
         val backend = FakeBackend(
             """{"enabled":true,"alerts":[{"category":"Work","thresholds_minutes":[1]}]}""",
             startOfDay = "\"04:30\"",
         )
-        assertEquals(ListenableWorker.Result.success(), runWorker(backend))
+        assertEquals(ListenableWorker.Result.success(), runWorker(backend, frozenNow))
         val endpoints = org.json.JSONArray(backend.queriedTimeperiod!!).getString(0).split('/')
-        assertEquals(listOf(30, 30), endpoints.map { org.threeten.bp.OffsetDateTime.parse(it).minute })
+        val zone = ZoneId.systemDefault()
+        assertEquals(
+            listOf(
+                now.minusDays(1).withMinute(30).atZone(zone).toOffsetDateTime(),
+                now.withMinute(30).atZone(zone).toOffsetDateTime(),
+            ),
+            endpoints.map { OffsetDateTime.parse(it) },
+        )
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("aw_notify_prefs", Context.MODE_PRIVATE)
+        val alert = CategoryAlert("Work", "Work", listOf(1))
+        assertEquals(mapOf("triggered_Work_${alertConfigHash(alert)}_2026-12-02" to 1), prefs.all)
+        assertEquals(1, notificationCount())
+
+        // Dismiss the first alert so an accidental re-post cannot hide behind its stable ID.
+        val manager = RuntimeEnvironment.getApplication()
+            .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancelAll()
+        assertEquals(ListenableWorker.Result.success(), runWorker(backend, frozenNow))
+        assertEquals(0, notificationCount())
     }
 
     @Test

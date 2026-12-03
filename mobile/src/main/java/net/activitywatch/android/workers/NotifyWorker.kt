@@ -258,6 +258,7 @@ class NotifyWorker internal constructor(
     context: Context,
     params: WorkerParameters,
     private val backend: NotifyBackend?,
+    private val now: (ZoneId) -> ZonedDateTime = { ZonedDateTime.now(it) },
 ) : Worker(context, params) {
     // WorkManager uses this public two-argument constructor in production.
     constructor(context: Context, params: WorkerParameters) :
@@ -296,7 +297,7 @@ class NotifyWorker internal constructor(
             }
             val zone = ZoneId.systemDefault()
             val startOfDayTime = parseStartOfDay(backend.getSetting("startOfDay"))
-            val date = logicalDate(ZonedDateTime.now(zone), startOfDayTime)
+            val date = logicalDate(now(zone), startOfDayTime)
             val categorySeconds = getCategorySecondsToday(backend, date, zone, startOfDayTime)
             checkAndNotify(categorySeconds, date, alerts)
             Result.success()
