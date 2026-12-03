@@ -9,7 +9,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowAccessibilityNodeInfo
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = android.app.Application::class)
@@ -42,6 +46,53 @@ class FirefoxTitleTest {
         val completed = tracker.handleUrl(null, null)!!
         assertEquals("example.org/a", completed.url)
         assertEquals("Page A", completed.title)
+    }
+
+    @Test
+    @Config(shadows = [CountingNode::class])
+    fun `titleless WebView children are never fetched and a titled sibling is found`() {
+        val root = AccessibilityNodeInfo.obtain()
+        val titlelessPage = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+        }
+        val pageContent = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            text = "Page content is not the title"
+        }
+        val titledSibling = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            text = "Page B"
+        }
+        shadowOf(titlelessPage).addChild(pageContent)
+        shadowOf(root).addChild(titlelessPage)
+        shadowOf(root).addChild(titledSibling)
+        CountingNode.titlelessChildFetches = 0
+
+        val method = WebWatcher::class.java.getDeclaredMethod(
+            "findWebView", AccessibilityNodeInfo::class.java,
+        ).apply { isAccessible = true }
+        val found = method.invoke(service, root) as AccessibilityNodeInfo?
+
+        assertEquals("Title lookup must not fetch page content", 0, CountingNode.titlelessChildFetches)
+        assertEquals("Page B", found?.text?.toString())
+    }
+
+    @Implements(AccessibilityNodeInfo::class)
+    class CountingNode : ShadowAccessibilityNodeInfo() {
+        @RealObject
+        private lateinit var node: AccessibilityNodeInfo
+
+        companion object {
+            var titlelessChildFetches = 0
+        }
+
+        @Implementation
+        public override fun getChild(index: Int): AccessibilityNodeInfo? {
+            if (node.className == "android.webkit.WebView" && node.text == null) {
+                titlelessChildFetches++
+            }
+            return super.getChild(index)
+        }
     }
 
     @Test
