@@ -77,14 +77,15 @@ test-e2e-upgrade:
 
 # An unstopped app can receive deferred BOOT_COMPLETED on Android 16, starting
 # BackgroundService before this test. Disable only that receiver for the run;
-# restore its default state even when Gradle/test execution fails.
+# Restore its default state on failure if the app remains installed; connected
+# tests normally uninstall it, in which case there is no receiver to restore.
 test-e2e-sync:
 	./gradlew installStandardDebug installStandardDebugAndroidTest --stacktrace
 	@set -eu; \
 		pkg=net.activitywatch.android.debug; \
 		receiver=$$pkg/net.activitywatch.android.watcher.AlarmReceiver; \
 		adb shell run-as $$pkg pm disable $$receiver; \
-		trap 'adb shell run-as "$$pkg" pm default-state "$$receiver"' EXIT; \
+		trap 'if adb shell pm path "$$pkg" | grep -q "^package:"; then adb shell run-as "$$pkg" pm default-state "$$receiver"; fi' EXIT; \
 		adb shell am force-stop $$pkg; \
 		./gradlew connectedStandardDebugAndroidTest --stacktrace \
 			-Pandroid.testInstrumentationRunnerArguments.class=net.activitywatch.android.ColdStartSyncTest
