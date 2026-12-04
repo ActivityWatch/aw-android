@@ -1,5 +1,6 @@
 package net.activitywatch.android.watcher
 
+import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
@@ -10,6 +11,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAccessibilityService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -17,7 +21,10 @@ import java.util.concurrent.TimeUnit
 // aw-android#434: a keyboard event tolerated by #342 must not make the browser's next
 // event look like a window change.
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = android.app.Application::class)
+@Config(
+    sdk = [28], application = android.app.Application::class,
+    shadows = [WebWatcherOverlayTest.CountingService::class],
+)
 class WebWatcherOverlayTest {
     private val chrome = "com.android.chrome"
     private val keyboard = "com.google.android.inputmethod.latin"
@@ -25,6 +32,20 @@ class WebWatcherOverlayTest {
     private val keyboardWindow = 20
     // Do not call onCreate: the native datastore and installed-package query are unrelated.
     private val service = Robolectric.buildService(WebWatcher::class.java).get()
+
+    @Implements(AccessibilityService::class)
+    class CountingService : ShadowAccessibilityService() {
+        var rootReads = 0
+            private set
+
+        @Implementation
+        public override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
+            rootReads++
+            return super.getRootInActiveWindow()
+        }
+    }
+
+    private fun rootReads() = (shadowOf(service) as CountingService).rootReads
 
     private class RecordingWriter : ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue()
@@ -81,6 +102,68 @@ class WebWatcherOverlayTest {
         assertEquals("Typing into a page must not split the visit", 0, writer.submitted)
         assertEquals(chrome, tracker().currentBrowser)
         assertEquals("example.org", tracker().handleUrl(null, null)?.url)
+    }
+
+    @Test
+    fun `repeated events from the tolerated overlay skip the active root lookup`() {
+        val writer = installRecordingWriter()
+        startVisit()
+        activeRoot(chrome)
+
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+        assertEquals(1, rootReads())
+        repeat(3) { service.onAccessibilityEvent(event(keyboard, keyboardWindow)) }
+
+        assertEquals("Repeated keyboard events must not add binder lookups", 1, rootReads())
+        assertEquals(0, writer.submitted)
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `browser event invalidates the tolerated overlay before its next event`() {
+        val writer = installRecordingWriter()
+        startVisit()
+        activeRoot(chrome)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+        assertEquals(1, rootReads())
+
+        service.onAccessibilityEvent(event(chrome, browserWindow))
+        val readsAfterBrowser = rootReads()
+        assertEquals(0, writer.submitted)
+        assertEquals(chrome, tracker().currentBrowser)
+
+        // The same keyboard now takes focus; the cached decision must not survive.
+        activeRoot(keyboard)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+
+        assertEquals(readsAfterBrowser + 1, rootReads())
+        assertEquals(1, writer.submitted)
+        assertEquals(null, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `different overlay replaces the cached window and the old one is checked again`() {
+        val writer = installRecordingWriter()
+        startVisit()
+        activeRoot(chrome)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+        assertEquals(1, rootReads())
+
+        val popup = "org.example.popup"
+        service.onAccessibilityEvent(event(popup, 30))
+        assertEquals("A different overlay needs its own focus check", 2, rootReads())
+        service.onAccessibilityEvent(event(popup, 30))
+        assertEquals("The new overlay is now cached", 2, rootReads())
+        assertEquals(0, writer.submitted)
+        assertEquals(chrome, tracker().currentBrowser)
+
+        // Returning to the old window must recheck focus, not reuse its old decision.
+        activeRoot(keyboard)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+
+        assertEquals(3, rootReads())
+        assertEquals(1, writer.submitted)
+        assertEquals(null, tracker().currentBrowser)
     }
 
     @Test
