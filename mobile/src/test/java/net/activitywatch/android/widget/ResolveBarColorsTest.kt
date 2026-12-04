@@ -28,6 +28,15 @@ class ResolveBarColorsTest {
     }
 
     @Test
+    fun resolveBarColors_readsCssRgbaAlphaLast() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val colors = CategoryTimeWidgetUpdater.resolveBarColors(
+            ctx, listOf("Work"), mapOf("Work" to "#F008")
+        )
+        assertEquals(Color.argb(0x88, 0xFF, 0x00, 0x00), colors[0])
+    }
+
+    @Test
     fun resolveBarColors_keepsLongHexAndFallsBackOnInvalid() {
         val ctx = RuntimeEnvironment.getApplication()
         val colors = CategoryTimeWidgetUpdater.resolveBarColors(

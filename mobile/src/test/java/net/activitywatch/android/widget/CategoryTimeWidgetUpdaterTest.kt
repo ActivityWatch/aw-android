@@ -169,10 +169,11 @@ class CategoryTimeWidgetUpdaterTest {
     }
 
     @Test
-    fun expandShortHex_expandsRgbAndArgb() {
+    fun expandShortHex_expandsRgbAndRgba() {
         assertEquals("#CCCCCC", CategoryTimeWidgetUpdater.expandShortHex("#CCC"))
         assertEquals("#00ff00", CategoryTimeWidgetUpdater.expandShortHex("#0f0"))
-        assertEquals("#88FF3333", CategoryTimeWidgetUpdater.expandShortHex("#8F33"))
+        // CSS #RGBA puts alpha last; Android's #AARRGGBB puts it first.
+        assertEquals("#88FF0000", CategoryTimeWidgetUpdater.expandShortHex("#F008"))
     }
 
     @Test
