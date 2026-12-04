@@ -74,6 +74,9 @@ internal class BrowserSessionTracker(
         val start = lastUrlTimestamp ?: return null
         val now = now()
         val duration = Duration.between(start, now)
+        // After a backward clock step the start lies in the future. Restart the segment
+        // from now, or checkpointing stays off for the size of the step.
+        if (duration.isNegative) lastUrlTimestamp = now
         if (duration < BROWSER_SEGMENT_MAX_LENGTH) return null
         lastUrlTimestamp = now
         return CompletedBrowserSession(url, browser, lastWindowTitle ?: "", start, duration)

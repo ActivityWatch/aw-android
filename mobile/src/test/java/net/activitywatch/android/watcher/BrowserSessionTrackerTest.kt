@@ -245,14 +245,16 @@ class BrowserSessionTrackerTest {
     }
 
     @Test
-    fun `checkpoint after a backward clock step writes nothing negative`() {
+    fun `checkpoint resumes one segment after a backward clock step`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
         val tracker = BrowserSessionTracker(clock::now)
         tracker.handleUrl("example.com", "chrome")
-        clock.rewindSeconds(600)
+        clock.rewindSeconds(3600)
 
         assertNull(tracker.checkpoint())
-        val completed = checkNotNull(tracker.handleUrl("example.org", "chrome"))
-        assertEquals(0L, completed.duration.seconds)
+        // Checkpointing resumes one segment after the step, not after the step plus a segment.
+        clock.advanceSeconds(BROWSER_SEGMENT_MAX_LENGTH.seconds)
+        val segment = checkNotNull(tracker.checkpoint())
+        assertEquals(BROWSER_SEGMENT_MAX_LENGTH, segment.duration)
     }
 }
