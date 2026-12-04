@@ -84,6 +84,13 @@ class WebWatcher : AccessibilityService() {
     private class TitleFollowUp(val browser: String, val dueAt: Long, val runnable: Runnable)
     private var titleFollowUp: TitleFollowUp? = null
     private var probeFollowUp: TitleFollowUp? = null
+    // Writes long visits in segments while they are open (aw-android#429).
+    private var checkpointPending = false
+    private val checkpointRunnable = Runnable {
+        checkpointPending = false
+        sessionTracker.checkpoint()?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
 
     // heartbeat() blocks on the datastore worker for as long as it is busy. Calling it from
     // onAccessibilityEvent ran it on the service's main thread, the same pattern that caused
@@ -397,6 +404,15 @@ class WebWatcher : AccessibilityService() {
     private fun handleUrl(newUrl : String?, newBrowser: String?) {
         newUrl?.let { Log.i(TAG, "Url: $it, browser: $newBrowser") }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
+
+    // One pending check at a time: rescheduling on every event would postpone it forever
+    // while the page keeps emitting events. It stops once no visit is open.
+    private fun scheduleCheckpoint() {
+        if (checkpointPending || sessionTracker.currentBrowser == null) return
+        checkpointPending = true
+        mainHandler.postDelayed(checkpointRunnable, CHECKPOINT_INTERVAL_MS)
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
@@ -436,6 +452,8 @@ class WebWatcher : AccessibilityService() {
     companion object {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
+        // How often an open visit is checked against BROWSER_SEGMENT_MAX_LENGTH.
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
         internal val GECKO_BROWSER_PACKAGES = setOf(
             "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
