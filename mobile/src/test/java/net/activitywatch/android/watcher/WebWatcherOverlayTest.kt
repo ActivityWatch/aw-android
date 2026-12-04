@@ -102,6 +102,22 @@ class WebWatcherOverlayTest {
     }
 
     @Test
+    fun `keyboard event in an autodetected browser does not end the visit`() {
+        val detected = "org.example.browser"
+        field("detectedBrowsers").set(service, mapOf(detected to 1L))
+        field("probeMemory").set(service, BrowserProbeMemory(null) {})
+        val writer = installRecordingWriter()
+        tracker().handleUrl("example.org", detected)
+        field("lastWindowId").set(service, browserWindow)
+
+        activeRoot(detected)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+
+        assertEquals(0, writer.submitted)
+        assertEquals(detected, tracker().currentBrowser)
+    }
+
+    @Test
     fun `keyboard event that takes focus from the browser ends the visit`() {
         val writer = installRecordingWriter()
         startVisit()
