@@ -169,6 +169,21 @@ class CategoryTimeWidgetUpdaterTest {
     }
 
     @Test
+    fun expandShortHex_expandsRgbAndArgb() {
+        assertEquals("#CCCCCC", CategoryTimeWidgetUpdater.expandShortHex("#CCC"))
+        assertEquals("#00ff00", CategoryTimeWidgetUpdater.expandShortHex("#0f0"))
+        assertEquals("#88FF3333", CategoryTimeWidgetUpdater.expandShortHex("#8F33"))
+    }
+
+    @Test
+    fun expandShortHex_leavesOtherStringsAlone() {
+        assertEquals("#00BFA5", CategoryTimeWidgetUpdater.expandShortHex("#00BFA5"))
+        assertEquals("#CC", CategoryTimeWidgetUpdater.expandShortHex("#CC"))
+        assertEquals("red", CategoryTimeWidgetUpdater.expandShortHex("red"))
+        assertEquals("#GGG", CategoryTimeWidgetUpdater.expandShortHex("#GGG"))
+    }
+
+    @Test
     fun parseCategoryColors_returnsEmptyForMalformedJson() {
         assertTrue(CategoryTimeWidgetUpdater.parseCategoryColors("not-json").isEmpty())
     }
