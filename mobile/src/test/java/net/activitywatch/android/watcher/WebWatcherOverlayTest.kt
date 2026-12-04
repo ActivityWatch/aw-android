@@ -70,7 +70,7 @@ class WebWatcherOverlayTest {
 
     // A page-content event (e.g. the edited input). It has no source, so URL extraction
     // returns null, as it does for a Chromium page node without the url_bar beneath it.
-    private fun event(pkg: String, windowId: Int): AccessibilityEvent =
+    private fun event(pkg: String?, windowId: Int): AccessibilityEvent =
         AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
             packageName = pkg
             AccessibilityRecord::class.java.getDeclaredMethod("setWindowId", Int::class.javaPrimitiveType)
@@ -137,6 +137,28 @@ class WebWatcherOverlayTest {
         service.onAccessibilityEvent(event(keyboard, keyboardWindow))
 
         assertEquals(readsAfterBrowser + 1, rootReads())
+        assertEquals(1, writer.submitted)
+        assertEquals(null, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `null package event on the browser window invalidates the tolerated overlay`() {
+        val writer = installRecordingWriter()
+        startVisit()
+        activeRoot(chrome)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+        assertEquals(1, rootReads())
+
+        // Firefox can omit packageName; its window still identifies the browser event.
+        service.onAccessibilityEvent(event(null, browserWindow))
+        assertEquals(1, rootReads())
+        assertEquals(0, writer.submitted)
+        assertEquals(chrome, tracker().currentBrowser)
+
+        activeRoot(keyboard)
+        service.onAccessibilityEvent(event(keyboard, keyboardWindow))
+
+        assertEquals(2, rootReads())
         assertEquals(1, writer.submitted)
         assertEquals(null, tracker().currentBrowser)
     }

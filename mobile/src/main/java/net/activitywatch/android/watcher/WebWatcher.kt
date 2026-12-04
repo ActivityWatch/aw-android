@@ -234,9 +234,11 @@ class WebWatcher : AccessibilityService() {
 
         if (!isKnownBrowser) {
             packageName?.let { scheduleProbeLookup(it) }
-            // for some browsers like Firefox event.packageName can be null (no extractor matched)
-            // but we are still on the same window
-            if (windowChanged && event.windowId != toleratedOverlayWindowId) {
+            // For some browsers like Firefox event.packageName can be null. An event
+            // on the browser's window still invalidates the previous overlay decision.
+            if (!windowChanged) {
+                toleratedOverlayWindowId = null
+            } else if (event.windowId != toleratedOverlayWindowId) {
                 if (browserIsActiveWindow()) {
                     // A keyboard or overlay event while the browser keeps focus. Keep
                     // lastWindowId on the browser's window: otherwise the browser's next
