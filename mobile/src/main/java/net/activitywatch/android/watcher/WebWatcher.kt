@@ -226,8 +226,7 @@ class WebWatcher : AccessibilityService() {
         }
         // A backed-off package is handled like any non-browser app, which also skips the
         // WebView walk below.
-        val isKnownBrowser = packageName != null && (packageName in KNOWN_BROWSER_PACKAGES ||
-            detectedBrowsers[packageName]?.let { probeMemory.isActive(packageName, it, System.currentTimeMillis()) } == true)
+        val isKnownBrowser = isTrackedBrowser(packageName)
 
         val windowChanged = windowChanged(event.windowId)
         lastWindowId = event.windowId
@@ -309,6 +308,9 @@ class WebWatcher : AccessibilityService() {
         mainHandler.postAtTime(followUp, dueAt)
     }
 
+    private fun isTrackedBrowser(pkg: String?): Boolean = pkg != null && (pkg in KNOWN_BROWSER_PACKAGES ||
+        detectedBrowsers[pkg]?.let { probeMemory.isActive(pkg, it, System.currentTimeMillis()) } == true)
+
     private fun windowChanged(windowId: Int): Boolean = windowId != lastWindowId
 
     // Events from the keyboard, a popup or another overlay come from a different window
@@ -318,7 +320,7 @@ class WebWatcher : AccessibilityService() {
     private fun browserIsActiveWindow(): Boolean {
         val root = rootInActiveWindow ?: return false
         try {
-            return root.packageName?.toString() in KNOWN_BROWSER_PACKAGES
+            return isTrackedBrowser(root.packageName?.toString())
         } finally {
             root.recycle()
         }
