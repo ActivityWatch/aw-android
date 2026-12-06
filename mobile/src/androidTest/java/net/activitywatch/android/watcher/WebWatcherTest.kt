@@ -96,6 +96,19 @@ class WebWatcherTest {
         Assume.assumeTrue("No browser with focused-bar filtering installed", browsers.isNotEmpty())
 
         browsers.forEach { browser ->
+            // Prove async datastore initialization completed before testing the absence of an event.
+            val baselineStart = Instant.now()
+            openUris(uris = listOf(testWebPages.first().url), browser = browser)
+            openHome()
+            val baselineMatcher = WebWatcherEventMatcher(
+                expectedUrl = testWebPages.first().url.removePrefix("https://"),
+                expectedTitle = null,
+                expectedBrowser = browser,
+                notBefore = baselineStart,
+            )
+            await("baseline visit for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
+                ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects().any { baselineMatcher.matches(it) }
+            }
             val focusedText = typeInFocusedUrlBar(browser)
             // A fresh later visit proves the writer drained, not an event from an earlier run.
             val afterFocusStart = Instant.now()
