@@ -36,7 +36,18 @@ class SessionEventWatcher(val context: Context) {
     companion object {
         const val TAG = "SessionEventWatcher"
         private val lock = java.util.concurrent.locks.ReentrantLock()
+
+        // How long a caller waits for another ingest to finish before failing its own batch.
+        // Bounded so a stuck ingest can't pin a WorkManager or broadcast thread indefinitely.
+        @Volatile internal var lockWaitMillis = 30_000L
     }
+
+    /**
+     * The batch did not run, or stopped before querying Android history: a cursor could not
+     * be read or parsed, or another ingest held the lock for too long. Distinct from a
+     * successful batch that found nothing new, so workers retry instead of reporting success.
+     */
+    class IngestFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     // Resume from the last stored session's start, inclusive. The parser emits the
     // still-open foreground session ending "now", so that event must be read again on
@@ -53,8 +64,14 @@ class SessionEventWatcher(val context: Context) {
     suspend fun sendSessionEventsSuspend() {
         Log.w(TAG, "Starting SendSessionEventTask (awaitable)")
         withContext(Dispatchers.IO) {
-            val result = processEventsSinceLastUpdate()
-            Log.w(TAG, "Finished SendSessionEventTask, sent $result session events")
+            try {
+                val result = processEventsSinceLastUpdate()
+                Log.w(TAG, "Finished SendSessionEventTask, sent $result session events")
+            } catch (e: IngestFailedException) {
+                // Callers (MainActivity, widget, alarm) then show what is already stored; the
+                // periodic EventParsingWorker retries the batch.
+                Log.e(TAG, "Session event batch failed", e)
+            }
         }
     }
 
@@ -73,8 +90,7 @@ class SessionEventWatcher(val context: Context) {
         } catch (e: JSONException) {
             // Distinct from the empty-bucket case below: the read failed, so the caller
             // must not treat this as "no session stored yet" and re-derive one.
-            Log.e(TAG, "Could not read the last event from '$bucketId': ${e.message}")
-            throw e
+            throw IngestFailedException("Could not read the last event from '$bucketId'", e)
         }
         return if (events.length() == 1) {
             events[0] as JSONObject
@@ -86,23 +102,26 @@ class SessionEventWatcher(val context: Context) {
         }
     }
 
-    private fun eventStart(event: JSONObject): Instant? {
-        val timestampString = event.getString("timestamp")
+    // A stored event without a readable start is a corrupt cursor, not an empty bucket:
+    // treating it as "never" would replay the whole usage history from epoch 0 every run.
+    private fun cursorStart(event: JSONObject, bucketId: String): Instant {
+        val timestampString = event.optString("timestamp")
         return parseAwTimestamp(timestampString)
-            ?: run {
-                Log.e(TAG, "Unable to parse timestamp: $timestampString")
-                null
-            }
+            ?: throw IngestFailedException("Unreadable cursor timestamp in '$bucketId': '$timestampString'")
     }
 
     /**
      * Synchronously process events since last update.
-     * Returns the number of events sent.
+     *
+     * If another ingest is running, waits for it (up to [lockWaitMillis]) and then runs its
+     * own batch, so a caller that awaits this has its events persisted when it returns.
+     *
+     * @return the number of session events sent.
+     * @throws IngestFailedException when the batch could not run; nothing was queried.
      */
     fun processEventsSinceLastUpdate(): Int {
-        if (!lock.tryLock()) {
-            Log.i(TAG, "processEventsSinceLastUpdate already running, skipping concurrent call")
-            return 0
+        if (!lock.tryLock(lockWaitMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            throw IngestFailedException("Another session ingest held the lock for over ${lockWaitMillis}ms")
         }
         try {
             return processEventsSinceLastUpdateLocked()
@@ -125,15 +144,14 @@ class SessionEventWatcher(val context: Context) {
         )
 
         // Read both cursors before changing state or querying Android history. A failed
-        // lookup is not an empty bucket: skip this batch rather than replay from zero.
-        val (lastSession, lastUnlockEvent) = try {
-            getLastEvent(SESSION_BUCKET_ID) to getLastEvent(UNLOCK_BUCKET_ID)
-        } catch (e: JSONException) {
-            Log.w(TAG, "Skipping session batch after a failed cursor read", e)
-            return 0
-        }
+        // lookup or an unreadable timestamp is not an empty bucket: fail this batch rather
+        // than replay from zero.
+        val lastSession = getLastEvent(SESSION_BUCKET_ID)
+        val lastUnlockEvent = getLastEvent(UNLOCK_BUCKET_ID)
+        val sessionStart = lastSession?.let { cursorStart(it, SESSION_BUCKET_ID) }
+        val lastUnlock = lastUnlockEvent?.let { cursorStart(it, UNLOCK_BUCKET_ID) }
         lastStoredData = lastSession?.optJSONObject("data")
-        lastUpdated = lastSession?.let(::eventStart)
+        lastUpdated = sessionStart
         Log.w(TAG, "lastUpdated: ${lastUpdated?.toString() ?: "never"}")
 
         val startTimestamp = nextQueryStartTimestamp()
@@ -141,7 +159,6 @@ class SessionEventWatcher(val context: Context) {
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
-        val lastUnlock = lastUnlockEvent?.let(::eventStart)
         val batch = sessionParser.parseSessionsAndUnlocksSince(
             startTimestamp, queryStartAfter(lastUnlock), storedStart
         )

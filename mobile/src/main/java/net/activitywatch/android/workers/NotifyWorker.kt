@@ -247,7 +247,8 @@ private class RustNotifyBackend(context: Context) : NotifyBackend {
 
     // Usage events otherwise reach the datastore only on the hourly (inexact) alarm, app
     // open or widget refresh, so alerts were judged against data up to an hour old.
-    // processEventsSinceLastUpdate() skips if another ingestion run holds its lock.
+    // processEventsSinceLastUpdate() waits for a running ingestion; a failed batch throws and
+    // doWork() then checks thresholds against what is already stored.
     override fun ingestLatestUsage() {
         if (!UsageStatsWatcher.isUsageAllowed(appContext)) return
         SessionEventWatcher(appContext).processEventsSinceLastUpdate()
