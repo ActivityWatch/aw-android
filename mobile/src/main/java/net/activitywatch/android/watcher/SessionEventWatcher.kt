@@ -40,11 +40,14 @@ class SessionEventWatcher(val context: Context) {
         // How long a caller waits for another ingest to finish before failing its own batch.
         // Bounded so a stuck ingest can't pin a WorkManager or broadcast thread indefinitely.
         @Volatile internal var lockWaitMillis = 30_000L
+
+        // Stored events read back to find a resume point when the newest is unreadable.
+        internal const val CURSOR_SCAN_LIMIT = 20
     }
 
     /**
-     * The batch did not run, or stopped before querying Android history: a cursor could not
-     * be read or parsed, or another ingest held the lock for too long. Distinct from a
+     * The batch did not run, or stopped before querying session and unlock history: a
+     * cursor could not be read, or another ingest held the lock for too long. Distinct from a
      * successful batch that found nothing new, so workers retry instead of reporting success.
      */
     class IngestFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -83,31 +86,39 @@ class SessionEventWatcher(val context: Context) {
     // replay would then be inserted as a second copy.
     private var lastStoredData: JSONObject? = null
 
-    private fun getLastEvent(bucketId: String): JSONObject? {
+    private class Cursor(val event: JSONObject, val start: Instant)
+
+    /**
+     * The newest event in [bucketId] with a readable start, or null for an empty bucket.
+     *
+     * An unreadable timestamp on the newest row falls back to the next readable one rather
+     * than failing every later batch on the same persistent row. A bucket whose whole
+     * history has no readable start holds nothing a replay could duplicate, so it counts
+     * as empty. Only a full window of unreadable rows fails: the resume point is unknown,
+     * and replaying from epoch 0 would duplicate everything Android still retains.
+     */
+    private fun readCursor(bucketId: String): Cursor? {
         val ri = rustInterface() ?: return null
         val events = try {
-            ri.getEventsJSON(bucketId, limit = 1)
+            ri.getEventsJSON(bucketId, limit = CURSOR_SCAN_LIMIT)
         } catch (e: JSONException) {
-            // Distinct from the empty-bucket case below: the read failed, so the caller
-            // must not treat this as "no session stored yet" and re-derive one.
+            // Distinct from an empty bucket: the read failed, so the caller must not treat
+            // this as "no session stored yet" and re-derive one.
             throw IngestFailedException("Could not read the last event from '$bucketId'", e)
         }
-        return if (events.length() == 1) {
-            events[0] as JSONObject
-        } else if (events.length() == 0) {
-            null  // normal on first run
-        } else {
-            Log.w(TAG, "Expected 1 event for last-event lookup in $bucketId, got ${events.length()}")
-            null
+        for (i in 0 until events.length()) {
+            val event = events.optJSONObject(i) ?: continue
+            val start = parseAwTimestamp(event.optString("timestamp")) ?: continue
+            if (i > 0) Log.w(TAG, "Skipped $i stored event(s) without a readable start in '$bucketId'")
+            return Cursor(event, start)
         }
-    }
-
-    // A stored event without a readable start is a corrupt cursor, not an empty bucket:
-    // treating it as "never" would replay the whole usage history from epoch 0 every run.
-    private fun cursorStart(event: JSONObject, bucketId: String): Instant {
-        val timestampString = event.optString("timestamp")
-        return parseAwTimestamp(timestampString)
-            ?: throw IngestFailedException("Unreadable cursor timestamp in '$bucketId': '$timestampString'")
+        if (events.length() >= CURSOR_SCAN_LIMIT) {
+            throw IngestFailedException(
+                "No readable start in the newest $CURSOR_SCAN_LIMIT events of '$bucketId'"
+            )
+        }
+        if (events.length() > 0) Log.w(TAG, "No stored event in '$bucketId' has a readable start")
+        return null
     }
 
     /**
@@ -117,7 +128,8 @@ class SessionEventWatcher(val context: Context) {
      * own batch, so a caller that awaits this has its events persisted when it returns.
      *
      * @return the number of session events sent.
-     * @throws IngestFailedException when the batch could not run; nothing was queried.
+     * @throws IngestFailedException when the batch could not run. Session and unlock history
+     *   was not queried; screen-state ingest (Android 10+) may already have run.
      */
     fun processEventsSinceLastUpdate(): Int {
         if (!lock.tryLock(lockWaitMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) {
@@ -144,14 +156,11 @@ class SessionEventWatcher(val context: Context) {
         )
 
         // Read both cursors before changing state or querying Android history. A failed
-        // lookup or an unreadable timestamp is not an empty bucket: fail this batch rather
-        // than replay from zero.
-        val lastSession = getLastEvent(SESSION_BUCKET_ID)
-        val lastUnlockEvent = getLastEvent(UNLOCK_BUCKET_ID)
-        val sessionStart = lastSession?.let { cursorStart(it, SESSION_BUCKET_ID) }
-        val lastUnlock = lastUnlockEvent?.let { cursorStart(it, UNLOCK_BUCKET_ID) }
-        lastStoredData = lastSession?.optJSONObject("data")
-        lastUpdated = sessionStart
+        // lookup is not an empty bucket: fail this batch rather than replay from zero.
+        val sessionCursor = readCursor(SESSION_BUCKET_ID)
+        val lastUnlock = readCursor(UNLOCK_BUCKET_ID)?.start
+        lastStoredData = sessionCursor?.event?.optJSONObject("data")
+        lastUpdated = sessionCursor?.start
         Log.w(TAG, "lastUpdated: ${lastUpdated?.toString() ?: "never"}")
 
         val startTimestamp = nextQueryStartTimestamp()

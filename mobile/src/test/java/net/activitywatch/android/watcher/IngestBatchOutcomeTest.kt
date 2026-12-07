@@ -37,9 +37,10 @@ import org.robolectric.shadows.ShadowUsageStatsManager
 import org.threeten.bp.Instant
 
 /**
- * A session batch either persists what Android reported or fails visibly: a broken
- * cursor must not replay history from epoch zero, a contended call must wait for the
- * running ingest, and the worker must retry a failed batch instead of reporting success.
+ * A session batch either persists what Android reported or fails visibly: an unreadable
+ * cursor falls back to the newest readable one and never replays history from epoch zero,
+ * a contended call waits for the running ingest, and the worker retries a failed batch
+ * instead of reporting success.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -86,22 +87,48 @@ class IngestBatchOutcomeTest {
         assertEquals(0, UsageSource.queries)
     }
 
+    private val readable = """{"timestamp": "2026-11-06T08:00:00Z", "duration": 60, "data": {}}"""
+    private val missing = """{"duration": 60, "data": {}}"""
+    private val malformed = """{"timestamp": "not a time", "duration": 60, "data": {}}"""
+
+    /** A full scan window of unreadable rows: the resume point is genuinely unknown. */
+    private fun unreadableWindow(): String =
+        List(SessionEventWatcher.CURSOR_SCAN_LIMIT) { malformed }.joinToString(",", "[", "]")
+
     @Test
-    fun missingSessionCursorTimestampFailsTheBatch() {
-        Datastore.events[SESSION_BUCKET_ID] = """[{"duration": 60, "data": {}}]"""
+    fun missingNewestSessionStartFallsBackToTheNextReadableEvent() {
+        Datastore.events[SESSION_BUCKET_ID] = "[$missing, $readable]"
+        val watcher = watcher()
+        assertEquals(0, watcher.processEventsSinceLastUpdate())
+        assertEquals(Instant.parse("2026-11-06T08:00:00Z"), watcher.lastUpdated)
+        assertEquals(1, UsageSource.queries)
+    }
+
+    @Test
+    fun malformedNewestUnlockFallsBackToTheNextReadableEvent() {
+        Datastore.events[UNLOCK_BUCKET_ID] = "[$malformed, $readable]"
+        assertEquals(0, watcher().processEventsSinceLastUpdate())
+        assertEquals(1, UsageSource.queries)
+    }
+
+    @Test
+    fun bucketWithNoReadableStartCountsAsEmpty() {
+        Datastore.events[SESSION_BUCKET_ID] = "[$malformed]"
+        val watcher = watcher()
+        assertEquals(0, watcher.processEventsSinceLastUpdate())
+        assertEquals(null, watcher.lastUpdated)
+        assertEquals(1, UsageSource.queries)
+    }
+
+    @Test
+    fun fullWindowOfUnreadableSessionStartsFailsWithoutReplay() {
+        Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
         assertBatchFailsWithoutQuerying(watcher())
     }
 
     @Test
-    fun malformedSessionCursorTimestampDoesNotReplayFromEpoch() {
-        Datastore.events[SESSION_BUCKET_ID] =
-            """[{"timestamp": "not a time", "duration": 60, "data": {}}]"""
-        assertBatchFailsWithoutQuerying(watcher())
-    }
-
-    @Test
-    fun malformedUnlockCursorTimestampFailsTheBatch() {
-        Datastore.events[UNLOCK_BUCKET_ID] = """[{"timestamp": "", "duration": 0, "data": {}}]"""
+    fun fullWindowOfUnreadableUnlockStartsFailsWithoutReplay() {
+        Datastore.events[UNLOCK_BUCKET_ID] = unreadableWindow()
         assertBatchFailsWithoutQuerying(watcher())
     }
 
@@ -129,13 +156,17 @@ class IngestBatchOutcomeTest {
         }.apply { start() }
         assertTrue(held.await(5, TimeUnit.SECONDS))
 
-        val contended = background.submit<Int> { watcher().processEventsSinceLastUpdate() }
-        Thread.sleep(300)
-        assertFalse("returned before the running ingest finished", contended.isDone)
-        assertEquals(0, UsageSource.queries)
-
-        release.countDown()
-        holder.join(5_000)
+        val contended = try {
+            val call = background.submit<Int> { watcher().processEventsSinceLastUpdate() }
+            Thread.sleep(300)
+            assertFalse("returned before the running ingest finished", call.isDone)
+            assertEquals(0, UsageSource.queries)
+            call
+        } finally {
+            // The lock is static: never leave it held for the rest of the class.
+            release.countDown()
+            holder.join(5_000)
+        }
         assertEquals(0, contended.get(5, TimeUnit.SECONDS))
         assertEquals("contended call ran its own batch once the lock was free", 1, UsageSource.queries)
     }
@@ -171,7 +202,7 @@ class IngestBatchOutcomeTest {
 
     @Test
     fun awaitableEntryPointSurvivesAFailedBatch() {
-        Datastore.events[SESSION_BUCKET_ID] = """[{"duration": 60, "data": {}}]"""
+        Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
         val watcher = watcher()
         // MainActivity.onResume awaits this without a catch; a failed batch must not crash it.
         background.submit { kotlinx.coroutines.runBlocking { watcher.sendSessionEventsSuspend() } }
@@ -186,8 +217,8 @@ class IngestBatchOutcomeTest {
     }
 
     @Test
-    fun workerRetriesAMalformedCursor() {
-        Datastore.events[SESSION_BUCKET_ID] = """[{"timestamp": "x", "duration": 1, "data": {}}]"""
+    fun workerRetriesAnUnreadableCursor() {
+        Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
         assertEquals(ListenableWorker.Result.retry(), runWorker())
         assertEquals(0, UsageSource.queries)
     }
@@ -252,8 +283,10 @@ class IngestBatchOutcomeTest {
         fun getBucketsJSON(): JSONObject = parseBucketsJSON("{}")
 
         @Implementation
-        fun getEventsJSON(bucketId: String, limit: Int): JSONArray =
-            parseEventsJSON(events[bucketId] ?: "[]")
+        fun getEventsJSON(bucketId: String, limit: Int): JSONArray {
+            val all = parseEventsJSON(events[bucketId] ?: "[]")
+            return JSONArray((0 until minOf(limit, all.length())).map { all[it] })
+        }
 
         @Implementation
         fun heartbeatHelper(
