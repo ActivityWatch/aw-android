@@ -122,7 +122,7 @@ class IngestBatchOutcomeTest {
 
     @Test
     fun recoveryCollectsNewSessionsAndUnlocksThenHandsOffToReadableCursors() {
-        val boundary = Instant.parse("2026-11-06T09:00:00Z").toEpochMilli()
+        val boundary = System.currentTimeMillis() - 120_000L
         val preferences = context.getSharedPreferences("session-ingest-recovery", Context.MODE_PRIVATE)
         preferences.edit().putLong(SESSION_BUCKET_ID, boundary)
             .putLong(UNLOCK_BUCKET_ID, boundary).commit()
@@ -143,8 +143,10 @@ class IngestBatchOutcomeTest {
         assertEquals(1, Datastore.unlockWrites)
 
         // The next read sees the actual saved rows instead of the corrupt cursor.
-        Datastore.events[SESSION_BUCKET_ID] = """[{"timestamp": "2026-11-06T09:00:10Z", "data": {}}]"""
-        Datastore.events[UNLOCK_BUCKET_ID] = """[{"timestamp": "2026-11-06T09:00:05Z", "data": {}}]"""
+        Datastore.events[SESSION_BUCKET_ID] =
+            """[{"timestamp": "${Instant.ofEpochMilli(boundary + 10_000)}", "data": {}}]"""
+        Datastore.events[UNLOCK_BUCKET_ID] =
+            """[{"timestamp": "${Instant.ofEpochMilli(boundary + 5_000)}", "data": {}}]"""
         val next = watcher()
         next.processEventsSinceLastUpdate()
         assertEquals(Instant.ofEpochMilli(boundary + 10_000), next.lastUpdated)

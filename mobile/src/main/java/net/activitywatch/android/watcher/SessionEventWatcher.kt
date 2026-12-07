@@ -109,7 +109,8 @@ class SessionEventWatcher(val context: Context) {
         }
         if (events.length() == 0) {
             // A deleted/recreated bucket is genuinely empty and can backfill normally.
-            if (recovery.contains(bucketId) && !recovery.edit().remove(bucketId).commit()) {
+            // Retry removal even when a previous failed commit removed the in-memory key.
+            if (!recovery.edit().remove(bucketId).commit()) {
                 throw IngestFailedException("Could not clear recovery boundary for '$bucketId'")
             }
             return null
