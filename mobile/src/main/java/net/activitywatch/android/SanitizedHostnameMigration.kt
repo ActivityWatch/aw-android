@@ -77,7 +77,8 @@ object SanitizedHostnameMigration {
     ): List<FolderAction> {
         if (!isSafeDirName(currentHostname)) return emptyList()
         val actions = mutableListOf<FolderAction>()
-        val newExists = currentHostname in existingHostnameDirs
+        var destExists = currentHostname in existingHostnameDirs
+        val destIds = deviceIdsByHostname[currentHostname].orEmpty().toMutableSet()
         val scopedId = localDeviceId?.takeIf { isSafeDirName(it) }
 
         val presentLegacy =
@@ -89,7 +90,6 @@ object SanitizedHostnameMigration {
             if (legacy == currentHostname || !isSafeDirName(legacy)) continue
             if (legacy !in existingHostnameDirs) continue
             val legacyIds = deviceIdsByHostname[legacy].orEmpty()
-            val newIds = deviceIdsByHostname[currentHostname].orEmpty()
 
             if (scopedId != null) {
                 if (scopedId !in legacyIds) {
@@ -99,9 +99,11 @@ object SanitizedHostnameMigration {
                     continue
                 }
                 when {
-                    scopedId !in newIds -> {
-                        if (legacyIds == setOf(scopedId) && !newExists) {
+                    scopedId !in destIds -> {
+                        if (legacyIds == setOf(scopedId) && !destExists) {
                             actions.add(FolderAction.RenameHostnameDir(legacy, currentHostname))
+                            destExists = true
+                            destIds.addAll(legacyIds)
                         } else {
                             actions.add(
                                 FolderAction.MoveDeviceDir(
@@ -110,7 +112,11 @@ object SanitizedHostnameMigration {
                                     deviceId = scopedId,
                                 )
                             )
-                            if (legacyIds == setOf(scopedId)) {
+                            destExists = true
+                            destIds.add(scopedId)
+                            if (legacyIds == setOf(scopedId) &&
+                                legacy !in hostnameDirsWithUnmanagedEntries
+                            ) {
                                 actions.add(FolderAction.DeleteHostnameDir(legacy))
                             }
                         }
@@ -137,15 +143,18 @@ object SanitizedHostnameMigration {
                     // A dir holding several device ids could belong to more than
                     // one device, and renaming it would fold all of them under
                     // the current hostname.
-                    !newExists && presentLegacy.size == 1 && legacyDeviceIds.size <= 1 ->
+                    !destExists && presentLegacy.size == 1 && legacyDeviceIds.size <= 1 -> {
                         actions.add(FolderAction.RenameHostnameDir(legacy, currentHostname))
+                        destExists = true
+                        destIds.addAll(legacyDeviceIds)
+                    }
                     // Delete only when the dir is empty (no device-id subdirs remain).
                     // If it has device-id subdirs that can't be attributed without the
                     // local device id, skip rather than planning a delete that
                     // applyFolderMigration will reject: a rejected delete counts as
                     // "failed" and prevents ensureLegacyFoldersMigrated from marking
                     // the per-instance migration done, causing it to retry every sync.
-                    newExists &&
+                    destExists &&
                         legacyDeviceIds.isEmpty() &&
                         legacy !in hostnameDirsWithUnmanagedEntries ->
                         actions.add(FolderAction.DeleteHostnameDir(legacy))
@@ -187,12 +196,28 @@ object SanitizedHostnameMigration {
                         deleteRecursively(File(File(syncDir, action.hostname), action.deviceId))
                     is FolderAction.DeleteHostnameDir -> {
                         val dir = File(syncDir, action.hostname)
-                        val leftover = dir.listFiles()?.isNotEmpty() == true
-                        if (leftover) {
-                            info("Leaving ${dir.path}; it still has other entries")
-                            false
+                        if (!dir.exists()) {
+                            true
                         } else {
-                            deleteRecursively(dir)
+                            val entries = dir.listFiles()
+                            when {
+                                entries == null -> {
+                                    warn("Could not list ${dir.path}; refusing to delete")
+                                    false
+                                }
+                                entries.isNotEmpty() -> {
+                                    info("Leaving ${dir.path}; it still has other entries")
+                                    false
+                                }
+                                else -> {
+                                    // Atomic rmdir: refuses deletion if an entry appeared after listFiles().
+                                    dir.delete().also { deleted ->
+                                        if (!deleted && dir.exists()) {
+                                            warn("Could not delete empty directory ${dir.path}")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

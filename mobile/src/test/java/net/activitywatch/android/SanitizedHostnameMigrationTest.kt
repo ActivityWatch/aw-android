@@ -538,5 +538,52 @@ class SanitizedHostnameMigrationTest {
             sync.deleteRecursively()
         }
     }
+
+    @Test
+    fun plan_multipleLegacyDirsWithSameDeviceIdDoesNotPlanConflictingRenames() {
+        val actions =
+            SanitizedHostnameMigration.planFolderMigration(
+                existingHostnameDirs = setOf("Pixel 8", "unknown"),
+                deviceIdsByHostname =
+                    mapOf(
+                        "Pixel 8" to setOf("dev-1"),
+                        "unknown" to setOf("dev-1"),
+                    ),
+                currentHostname = "pixel_8",
+                legacyHostnames = listOf("Pixel 8", "unknown"),
+                localDeviceId = "dev-1",
+            )
+        assertEquals(
+            listOf(
+                SanitizedHostnameMigration.FolderAction.RenameHostnameDir("Pixel 8", "pixel_8"),
+                SanitizedHostnameMigration.FolderAction.DeleteStaleDeviceDir("unknown", "dev-1"),
+                SanitizedHostnameMigration.FolderAction.DeleteHostnameDir("unknown"),
+            ),
+            actions,
+        )
+    }
+
+    @Test
+    fun plan_moveFromLegacyDirWithUnmanagedEntriesDoesNotPlanDeleteHostnameDir() {
+        val actions =
+            SanitizedHostnameMigration.planFolderMigration(
+                existingHostnameDirs = setOf("Pixel 8", "pixel_8"),
+                deviceIdsByHostname =
+                    mapOf(
+                        "Pixel 8" to setOf("dev-1"),
+                        "pixel_8" to setOf("other-peer"),
+                    ),
+                currentHostname = "pixel_8",
+                legacyHostnames = listOf("Pixel 8"),
+                localDeviceId = "dev-1",
+                hostnameDirsWithUnmanagedEntries = setOf("Pixel 8"),
+            )
+        assertEquals(
+            listOf(
+                SanitizedHostnameMigration.FolderAction.MoveDeviceDir("Pixel 8", "pixel_8", "dev-1"),
+            ),
+            actions,
+        )
+    }
 }
 
