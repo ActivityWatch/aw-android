@@ -28,28 +28,32 @@ private data class ProbeState(
 // A package that produced a URL once is never backed off: a real browser hides its URL
 // bar in fullscreen video or on a new tab, and backing off would then miss pages.
 // State is kept across restarts through `save`, as a JSON string (see encode()).
-// Synchronized: retain() runs on the browser detection thread.
+// Two locks keep `probe()` Binder tree walks off `stateLock` while serializing `save()`
+// snapshots in mutation order (`saveLock` -> `stateLock`, never reversed).
 internal class BrowserProbeMemory(saved: String?, private val save: (String) -> Unit) {
+    private val stateLock = Any()
+    private val saveLock = Any()
     private val states: MutableMap<String, ProbeState> = decode(saved)
+    private var retainedPackages: Set<String>? = null
 
     // False while a package that never produced a URL is backed off: the caller should
     // then treat its events like those of any non-browser app.
     // A known browser is always due: its nextProbeAtMs stays 0.
-    @Synchronized
     fun isActive(pkg: String, versionCode: Long, nowMs: Long): Boolean =
-        current(pkg, versionCode)?.let { isDue(it, nowMs) } ?: true
+        synchronized(stateLock) {
+            current(pkg, versionCode)?.let { isDue(it, nowMs) } ?: true
+        }
 
     // Learned browsers need no timer. Unknown handlers retry only at their backoff deadline.
-    @Synchronized
-    fun retryDelayMs(pkg: String, versionCode: Long, nowMs: Long): Long? {
-        val state = current(pkg, versionCode) ?: return 0L
-        if (state.style != null) return null
-        return if (isDue(state, nowMs)) 0L else state.nextProbeAtMs - nowMs
-    }
+    fun retryDelayMs(pkg: String, versionCode: Long, nowMs: Long): Long? =
+        synchronized(stateLock) {
+            val state = current(pkg, versionCode) ?: return 0L
+            if (state.style != null) return null
+            if (isDue(state, nowMs)) 0L else state.nextProbeAtMs - nowMs
+        }
 
-    @Synchronized
     fun extract(pkg: String, versionCode: Long, nowMs: Long, probe: (UrlBarStyle) -> String?): String? {
-        val state = current(pkg, versionCode) ?: ProbeState(versionCode)
+        val state = synchronized(stateLock) { current(pkg, versionCode) ?: ProbeState(versionCode) }
         state.style?.let { return probe(it) }
         if (!isDue(state, nowMs)) return null
         for (style in UrlBarStyle.values()) {
@@ -63,9 +67,16 @@ internal class BrowserProbeMemory(saved: String?, private val save: (String) -> 
         return null
     }
 
-    @Synchronized
     fun retain(packages: Set<String>) {
-        if (states.keys.retainAll(packages)) save(encode())
+        val snapshot = packages.toSet()
+        synchronized(saveLock) {
+            val encoded = synchronized(stateLock) {
+                retainedPackages = snapshot
+                if (!states.keys.retainAll(snapshot)) return
+                encode()
+            }
+            save(encoded)
+        }
     }
 
     private fun current(pkg: String, versionCode: Long): ProbeState? =
@@ -76,8 +87,14 @@ internal class BrowserProbeMemory(saved: String?, private val save: (String) -> 
         nowMs >= state.nextProbeAtMs || state.nextProbeAtMs - nowMs > PROBE_BACKOFF_MAX_MS
 
     private fun update(pkg: String, state: ProbeState) {
-        states[pkg] = state
-        save(encode())
+        synchronized(saveLock) {
+            val encoded = synchronized(stateLock) {
+                if (retainedPackages?.let { pkg !in it } == true) return
+                states[pkg] = state
+                encode()
+            }
+            save(encoded)
+        }
     }
 
     private fun encode(): String {

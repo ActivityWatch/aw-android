@@ -152,15 +152,18 @@ class WebWatcher : AccessibilityService() {
         "com.microsoft.emmx" -> extractTextByViewId(event, "com.microsoft.emmx:id/url_bar")
         // Page events omit the toolbar in Chromium forks (same as Brave), so search
         // from rootInActiveWindow with ignoreFocused to avoid recording typed text.
-        in detectedBrowsers -> probeMemory.extract(packageName, detectedBrowsers.getValue(packageName), System.currentTimeMillis()) {
-            when (it) {
-                UrlBarStyle.CHROMIUM -> extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar", ignoreFocused = true)
-                UrlBarStyle.GECKO -> extractFirefoxUrl(event)
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar_title")
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/mozac_browser_toolbar_url_view")
+        // Single snapshot read of @Volatile detectedBrowsers avoids a TOCTOU NoSuchElementException
+        // if detectionExecutor replaces the map between membership check and version lookup.
+        else -> detectedBrowsers[packageName]?.let { versionCode ->
+            probeMemory.extract(packageName, versionCode, System.currentTimeMillis()) {
+                when (it) {
+                    UrlBarStyle.CHROMIUM -> extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar", ignoreFocused = true)
+                    UrlBarStyle.GECKO -> extractFirefoxUrl(event)
+                        ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar_title")
+                        ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/mozac_browser_toolbar_url_view")
+                }
             }
         }
-        else -> null
     }?.let(stripProtocol)
 
     private fun refreshDetectedBrowsers() {
