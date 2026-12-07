@@ -233,9 +233,19 @@ class IngestBatchOutcomeTest {
         }.apply { start() }
         assertTrue(held.await(5, TimeUnit.SECONDS))
 
+        val contender = java.util.concurrent.atomic.AtomicReference<Thread>()
         val contended = try {
-            val call = background.submit<Int> { watcher().processEventsSinceLastUpdate() }
-            Thread.sleep(300)
+            val call = background.submit<Int> {
+                contender.set(Thread.currentThread())
+                watcher().processEventsSinceLastUpdate()
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (contender.get()?.let { lock.hasQueuedThread(it) } != true &&
+                !call.isDone && System.nanoTime() < deadline) {
+                Thread.sleep(1)
+            }
+            assertTrue("contender never waited on the ingest lock",
+                contender.get()?.let { lock.hasQueuedThread(it) } == true)
             assertFalse("returned before the running ingest finished", call.isDone)
             assertEquals(0, UsageSource.queries)
             call

@@ -123,13 +123,14 @@ class SessionEventWatcher(val context: Context) {
             }
             return Cursor(event, start)
         }
-        val resume = boundary ?: System.currentTimeMillis().also {
-            // Synchronous persistence: a restart must not move this forward and lose more
-            // history. A persistence failure is a failed batch, not permission to replay.
-            if (!recovery.edit().putLong(bucketId, it).commit()) {
-                throw IngestFailedException("Could not save recovery boundary for '$bucketId'")
-            }
-            Log.e(TAG, "Unreadable newest start in '$bucketId'; resuming at $it without backfill")
+        val resume = boundary ?: System.currentTimeMillis()
+        // Retry persistence even for an existing value: commit() updates the in-memory
+        // preferences before reporting a disk failure, so contains() alone proves nothing.
+        if (!recovery.edit().putLong(bucketId, resume).commit()) {
+            throw IngestFailedException("Could not save recovery boundary for '$bucketId'")
+        }
+        if (boundary == null) {
+            Log.e(TAG, "Unreadable newest start in '$bucketId'; resuming at $resume without backfill")
         }
         return Cursor(null, Instant.ofEpochMilli(resume))
     }
