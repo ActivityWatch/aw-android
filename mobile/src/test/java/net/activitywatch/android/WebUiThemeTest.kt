@@ -33,6 +33,8 @@ class WebUiThemeTest {
         assertTrue(ANDROID_THEME_HOOK_JS.contains("localStorage.getItem('theme')"))
         assertTrue(ANDROID_THEME_HOOK_JS.contains("prefers-color-scheme: dark"))
         assertTrue(ANDROID_THEME_HOOK_JS.contains("dark.css"))
+        assertTrue(ANDROID_THEME_HOOK_JS.contains("Storage.prototype.setItem"))
+        assertFalse(ANDROID_THEME_HOOK_JS.contains("localStorage.setItem ="))
         assertTrue(ANDROID_THEME_HOOK_JS.contains("k === 'theme'"))
     }
 

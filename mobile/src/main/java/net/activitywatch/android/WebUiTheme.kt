@@ -177,11 +177,18 @@ internal val ANDROID_THEME_HOOK_JS = """
   });
   checkSettled();
 
-  var orig = localStorage.setItem.bind(localStorage);
-  localStorage.setItem = function (k, v) {
-    orig(k, v);
-    if (k === 'theme') notify();
-  };
+  // Patch Storage.prototype.setItem rather than assigning localStorage.setItem directly:
+  // under Web IDL Storage, direct assignment invokes the named property setter (writing
+  // a "setItem" key into localStorage) and leaves Storage.prototype.setItem untouched.
+  try {
+    var origSetItem = Storage.prototype.setItem;
+    if (typeof origSetItem === 'function') {
+      Storage.prototype.setItem = function (k, v) {
+        origSetItem.call(this, k, v);
+        if (this === window.localStorage && k === 'theme') notify();
+      };
+    }
+  } catch (e) {}
   if (document.head) {
     new MutationObserver(notify).observe(document.head, { childList: true, subtree: true });
   }
