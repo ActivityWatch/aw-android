@@ -236,7 +236,8 @@ class WebWatcher : AccessibilityService() {
             // for some browsers like Firefox event.packageName can be null (no extractor matched)
             // but we are still on the same window
             if (windowChanged && !browserIsActiveWindow()) {
-                Log.i(TAG, "Window changed away from a tracked browser (new package: $packageName); ending session")
+                // No package name at INFO: it records which app the user opened after browsing.
+                Log.i(TAG, "Window changed away from a tracked browser; ending session")
                 handleUrl(null, newBrowser = null)
             }
 
