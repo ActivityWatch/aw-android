@@ -68,6 +68,72 @@ class SessionClockSkewTest {
     }
 
     @Test
+    fun `forward clock shift with repeated visits to same package matches stored visit instead of earlier visit`() {
+        // Earlier notes [90_000, 98_000] and stored notes [100_000, 102_000] become
+        // [95_000, 103_000] and [105_000, 107_000] after a +5s forward shift.
+        val reconciled = reconcileClockShiftedSessions(
+            sessions = listOf(
+                session("notes", 95_000L, 103_000L),
+                session("notes", 105_000L, 107_000L),
+            ),
+            storedStart = 100_000L,
+            storedEnd = 102_000L,
+            storedPackage = "notes",
+        )
+
+        assertEquals(listOf(session("notes", 100_000L, 102_000L)), reconciled)
+    }
+
+    @Test
+    fun `prior stored session history disambiguates same-package visits even when stored visit stayed open`() {
+        // Earlier closed notes [90_000, 92_000] + chat [92_000, 100_000] + stored open notes [100_000, 102_000].
+        // Clock shifts +6s (so earlier notes at 96_000 is closer to 100_000 than 106_000 is!) while
+        // the open notes session continues until 120_000.
+        val reconciled = reconcileClockShiftedSessions(
+            sessions = listOf(
+                session("notes", 96_000L, 98_000L),
+                session("chat", 98_000L, 106_000L),
+                session("notes", 106_000L, 120_000L),
+            ),
+            storedStart = 100_000L,
+            storedEnd = 102_000L,
+            storedPackage = "notes",
+            priorStoredSessions = listOf(
+                StoredSessionSpan("notes", 90_000L, 92_000L),
+                StoredSessionSpan("chat", 92_000L, 100_000L),
+            ),
+        )
+
+        assertEquals(listOf(session("notes", 100_000L, 120_000L)), reconciled)
+    }
+
+    @Test
+    fun `backward clock shift preserves new visits before and across pre-shift storedEnd`() {
+        // Stored open youtube [100_000, 400_000]. After a 5s backward correction (cutoff -> 395_000),
+        // user switches to mail [396_000, 399_000] and then browser [399_000, 405_000].
+        // Neither visit may be discarded or shortened against the pre-shift 400_000 end.
+        val reconciled = reconcileClockShiftedSessions(
+            sessions = listOf(
+                session("youtube", 95_000L, 396_000L),
+                session("mail", 396_000L, 399_000L),
+                session("browser", 399_000L, 405_000L),
+            ),
+            storedStart = 100_000L,
+            storedEnd = 400_000L,
+            storedPackage = "youtube",
+        )
+
+        assertEquals(
+            listOf(
+                session("youtube", 100_000L, 400_000L),
+                session("mail", 396_000L, 399_000L),
+                session("browser", 399_000L, 405_000L),
+            ),
+            reconciled,
+        )
+    }
+
+    @Test
     fun `sub-second forward clock jitter on unlock does not duplicate stored unlock`() {
         assertEquals(
             listOf(102_000L),
