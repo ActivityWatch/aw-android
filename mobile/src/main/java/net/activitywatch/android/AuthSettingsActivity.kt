@@ -110,9 +110,11 @@ class AuthSettingsActivity : AppCompatActivity() {
                 // config.toml, so the preference must agree or the dashboard loads
                 // without a token after restart.
                 val newKey = withContext(Dispatchers.IO) {
-                    val key = configManager.generateAndSetApiKey()
-                    if (key != null) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
-                    key
+                    synchronized(AUTH_CONFIG_LOCK) {
+                        val key = configManager.generateAndSetApiKey()
+                        if (key != null) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
+                        key
+                    }
                 }
                 if (newKey == null) {
                     if (!isScreenGone) {
@@ -146,9 +148,11 @@ class AuthSettingsActivity : AppCompatActivity() {
                         // a lifecycle cancel between them cannot leave the preference
                         // at true with no key in config.toml.
                         val newKey = withContext(Dispatchers.IO) {
-                            val key = configManager.generateAndSetApiKey()
-                            if (key != null) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
-                            key
+                            synchronized(AUTH_CONFIG_LOCK) {
+                                val key = configManager.generateAndSetApiKey()
+                                if (key != null) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
+                                key
+                            }
                         }
                         if (newKey == null) {
                             if (!isScreenGone) {
@@ -162,7 +166,11 @@ class AuthSettingsActivity : AppCompatActivity() {
                         // Only show the toast when a write actually happened
                         Toast.makeText(this@AuthSettingsActivity, "Setting saved. Restart app to apply.", Toast.LENGTH_SHORT).show()
                     } else {
-                        withContext(Dispatchers.IO) { AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true) }
+                        withContext(Dispatchers.IO) {
+                            synchronized(AUTH_CONFIG_LOCK) {
+                                AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
+                            }
+                        }
                     }
                     if (isScreenGone) return@launchAuthAction
                     btnCopy.visibility = View.VISIBLE
@@ -172,9 +180,11 @@ class AuthSettingsActivity : AppCompatActivity() {
                     // cancel between clearApiKey() and the preference write cannot leave
                     // config.toml empty while the preference still reads true.
                     val success = withContext(Dispatchers.IO) {
-                        val cleared = configManager.clearApiKey()
-                        if (cleared) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(false)
-                        cleared
+                        synchronized(AUTH_CONFIG_LOCK) {
+                            val cleared = configManager.clearApiKey()
+                            if (cleared) AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(false)
+                            cleared
+                        }
                     }
                     if (!success) {
                         if (!isScreenGone) {

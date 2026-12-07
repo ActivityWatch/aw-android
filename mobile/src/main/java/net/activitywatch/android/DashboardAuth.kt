@@ -2,6 +2,7 @@ package net.activitywatch.android
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -10,25 +11,41 @@ import java.util.UUID
 private const val CONFIG_FILE_NAME = "config.toml"
 private const val AUTH_SECTION = "auth"
 
+/** Serializes config.toml and dashboardAuthEnabled updates across startup, sync, and settings UI. */
+internal val AUTH_CONFIG_LOCK = Any()
+
 private val sectionHeaderPattern = Regex("""^\s*\[([^\]]+)]\s*(?:#.*)?$""")
-private val apiKeyPattern = Regex("""^\s*api_key\s*=\s*(['"])(.*?)\1\s*(?:#.*)?$""")
+private val apiKeyPattern = Regex("""^\s*api_key\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$""")
 
-fun ensureDashboardApiKey(context: Context): String {
-    // If the user explicitly disabled auth, respect that across restarts.
-    if (!AWPreferences(context).isDashboardAuthEnabled()) {
-        return ""
-    }
-
+fun ensureDashboardApiKey(context: Context): String = synchronized(AUTH_CONFIG_LOCK) {
     val configFile = File(context.filesDir, CONFIG_FILE_NAME)
     val currentConfig = if (configFile.isFile) configFile.readText() else ""
     val existingApiKey = extractApiKey(currentConfig)
     if (existingApiKey != null) {
-        return existingApiKey
+        // aw-server enforces whatever api_key is in config.toml regardless of AWPreferences.
+        // Return it even if the preference is out of sync (e.g. crash between saving the key
+        // and persisting the preference) so the embedded dashboard is never locked out with 401.
+        return@synchronized existingApiKey
+    }
+
+    // If the user explicitly disabled auth, respect that across restarts.
+    if (!AWPreferences(context).isDashboardAuthEnabled()) {
+        return@synchronized ""
     }
 
     val generatedApiKey = UUID.randomUUID().toString()
-    configFile.writeText(upsertApiKey(currentConfig, generatedApiKey))
-    return generatedApiKey
+    writeConfigAtomically(configFile, upsertApiKey(currentConfig, generatedApiKey))
+    generatedApiKey
+}
+
+internal fun writeConfigAtomically(configFile: File, content: String) {
+    configFile.parentFile?.mkdirs()
+    val tmpFile = File(configFile.parentFile, "${configFile.name}.tmp")
+    tmpFile.writeText(content)
+    if (!tmpFile.renameTo(configFile)) {
+        tmpFile.delete()
+        throw IOException("Failed to atomically replace ${configFile.name}")
+    }
 }
 
 internal fun buildDashboardUrl(baseUrl: String, apiKey: String?): String {
@@ -76,13 +93,44 @@ internal fun extractApiKey(config: String): String? {
         }
 
         val apiKeyMatch = apiKeyPattern.matchEntire(trimmed) ?: continue
-        val apiKey = apiKeyMatch.groupValues[2].trim()
+        val rawValue = apiKeyMatch.groups[1]?.value?.let(::unescapeTomlString)
+            ?: apiKeyMatch.groups[2]?.value
+            ?: continue
+        val apiKey = rawValue.trim()
         if (apiKey.isNotEmpty()) {
             return apiKey
         }
     }
 
     return null
+}
+
+internal fun removeApiKey(config: String): String {
+    val result = mutableListOf<String>()
+    var inAuthSection = false
+
+    for (line in config.lineSequence()) {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("#")) {
+            val sectionName = parseSectionName(trimmed)
+            if (sectionName != null) {
+                inAuthSection = sectionName == AUTH_SECTION
+                result.add(line)
+                continue
+            }
+            if (inAuthSection && apiKeyPattern.matchEntire(trimmed) != null) {
+                continue
+            }
+        }
+        result.add(line)
+    }
+
+    val rendered = result.joinToString("\n").replace(Regex("\n{3,}"), "\n\n")
+    return if (config.endsWith("\n") && !rendered.endsWith("\n") && rendered.isNotEmpty()) {
+        "$rendered\n"
+    } else {
+        rendered
+    }
 }
 
 internal fun upsertApiKey(config: String, apiKey: String): String {
@@ -94,24 +142,26 @@ internal fun upsertApiKey(config: String, apiKey: String): String {
 
     for (line in config.lineSequence()) {
         val trimmed = line.trim()
-        val sectionName = parseSectionName(trimmed)
+        if (!trimmed.startsWith("#")) {
+            val sectionName = parseSectionName(trimmed)
 
-        if (sectionName != null) {
-            if (inAuthSection && !insertedApiKey) {
-                result.add(renderedApiKey)
-                insertedApiKey = true
+            if (sectionName != null) {
+                if (inAuthSection && !insertedApiKey) {
+                    result.add(renderedApiKey)
+                    insertedApiKey = true
+                }
+                inAuthSection = sectionName == AUTH_SECTION
+                result.add(line)
+                continue
             }
-            inAuthSection = sectionName == AUTH_SECTION
-            result.add(line)
-            continue
-        }
 
-        if (inAuthSection && apiKeyPattern.matchEntire(trimmed) != null) {
-            if (!insertedApiKey) {
-                result.add(renderedApiKey)
-                insertedApiKey = true
+            if (inAuthSection && apiKeyPattern.matchEntire(trimmed) != null) {
+                if (!insertedApiKey) {
+                    result.add(renderedApiKey)
+                    insertedApiKey = true
+                }
+                continue
             }
-            continue
         }
 
         result.add(line)
@@ -137,6 +187,22 @@ internal fun upsertApiKey(config: String, apiKey: String): String {
 
 private fun escapeTomlString(value: String): String {
     return value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+private fun unescapeTomlString(value: String): String {
+    val out = StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+        val c = value[i]
+        if (c == '\\' && i + 1 < value.length) {
+            out.append(value[i + 1])
+            i += 2
+        } else {
+            out.append(c)
+            i++
+        }
+    }
+    return out.toString()
 }
 
 private fun parseSectionName(line: String): String? {

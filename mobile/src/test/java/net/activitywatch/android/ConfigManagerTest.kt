@@ -7,45 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests for ConfigManager's TOML parsing/writing logic, tested via
- * standalone helpers that mirror the private functions (Android-free JVM tests).
+ * Unit tests for the shared TOML API-key parsing/writing logic used by
+ * [ConfigManager] and [ensureDashboardApiKey].
  */
 class ConfigManagerTest {
 
-    private fun parseApiKey(content: String): String? {
-        val authSectionRegex = Regex("""(?m)^\[auth\].*?(?=^\[|\z)""", RegexOption.DOT_MATCHES_ALL)
-        val authSection = authSectionRegex.find(content)?.value ?: return null
-        val keyMatch = Regex("""api_key\s*=\s*"([^"]*)"""").find(authSection)
-        val key = keyMatch?.groupValues?.get(1)
-        return if (key.isNullOrEmpty()) null else key
-    }
+    private fun parseApiKey(content: String): String? = extractApiKey(content)
 
-    private fun writeApiKey(content: String, key: String?): String {
-        val authLine = if (key.isNullOrEmpty()) null else """api_key = "$key""""
-        val authSectionRegex = Regex("""(?m)^\[auth\].*?(?=^\[|\z)""", RegexOption.DOT_MATCHES_ALL)
-        val authSectionMatch = authSectionRegex.find(content)
-        if (authSectionMatch != null) {
-            val authSectionContent = authSectionMatch.value
-            val apiKeyLinePresent = Regex("""(?m)^api_key\s*=""").containsMatchIn(authSectionContent)
-            val updatedSection = if (apiKeyLinePresent) {
-                val replaced = Regex("""(?m)^api_key\s*=.*$""")
-                    .replaceFirst(authSectionContent, authLine ?: "")
-                if (authLine == null) replaced.replace(Regex("\n{3,}"), "\n\n") else replaced
-            } else if (authLine != null) {
-                val separator = if (authSectionContent.endsWith("\n")) "" else "\n"
-                "$authSectionContent$separator$authLine\n"
-            } else {
-                authSectionContent
-            }
-            return content.replaceRange(authSectionMatch.range, updatedSection)
-        }
-        return if (authLine != null) {
-            val base = content.trimEnd()
-            "$base\n\n[auth]\n$authLine\n"
-        } else {
-            content
-        }
-    }
+    private fun writeApiKey(content: String, key: String?): String =
+        if (key.isNullOrEmpty()) removeApiKey(content) else upsertApiKey(content, key)
 
     @Test
     fun `parseApiKey returns null on empty config`() {
@@ -138,5 +108,33 @@ class ConfigManagerTest {
         val result = writeApiKey(config, "new-auth-key")
         assertEquals("new-auth-key", parseApiKey(result))
         assertTrue(result.contains("""api_key = "log-key""""))
+    }
+
+    @Test
+    fun `parseApiKey ignores commented api_key inside auth section`() {
+        val config = "[auth]\n# api_key = \"commented\"\n"
+        assertNull(parseApiKey(config))
+    }
+
+    @Test
+    fun `writeApiKey replaces indented and single-quoted keys without duplicating`() {
+        val indented = "[auth]\n  api_key = \"old-indented\"\n"
+        val updatedIndented = writeApiKey(indented, "new-key")
+        assertEquals("new-key", parseApiKey(updatedIndented))
+        assertEquals(1, Regex("""api_key\s*=""").findAll(updatedIndented).count())
+        assertNull(parseApiKey(writeApiKey(indented, null)))
+
+        val singleQuoted = "[auth]\napi_key = 'old-single' # note\n"
+        val updatedSingle = writeApiKey(singleQuoted, "new-key")
+        assertEquals("new-key", parseApiKey(updatedSingle))
+        assertEquals(1, Regex("""api_key\s*=""").findAll(updatedSingle).count())
+        assertNull(parseApiKey(writeApiKey(singleQuoted, null)))
+    }
+
+    @Test
+    fun `roundtrip preserves special regex and TOML characters in key`() {
+        val special = """key${'$'}1\with"quotes"""
+        val written = writeApiKey("[auth]\napi_key = \"old\"\n", special)
+        assertEquals(special, parseApiKey(written))
     }
 }
