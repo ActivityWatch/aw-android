@@ -72,9 +72,18 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
                 val pendingResult = goAsync()
                 AsyncBroadcast.launch(
                     finish = {
-                        // Reschedule the next exact alarm, even if this update failed
+                        // Reschedule the next alarm only while at least one widget is still placed;
+                        // onDisabled() may have run while this update was in flight.
                         try {
-                            schedulePeriodicUpdates(context)
+                            val appWidgetManager = AppWidgetManager.getInstance(context)
+                            val ids = appWidgetManager.getAppWidgetIds(
+                                ComponentName(context, CategoryTimeWidgetProvider::class.java)
+                            )
+                            if (ids.isNotEmpty()) {
+                                schedulePeriodicUpdates(context)
+                            } else {
+                                cancelPeriodicUpdates(context)
+                            }
                         } catch (e: Exception) {
                             Log.e(TAG, "Could not reschedule the periodic widget update", e)
                         }
