@@ -132,6 +132,58 @@ class ConfigManagerTest {
     }
 
     @Test
+    fun `triple-quoted keys are read, cleared and replaced`() {
+        val q = "\"\"\""
+        for (config in listOf(
+            "[auth]\napi_key = ${q}secret$q\n",
+            "[auth]\napi_key = '''secret'''\n",
+            // A multi-line string, including a line that would otherwise look like a header.
+            "[auth]\napi_key = $q\nsecret$q\n",
+            "[auth]\napi_key = '''\nsecret'''\n",
+        )) {
+            assertEquals(config, "secret", parseApiKey(config))
+
+            val cleared = writeApiKey(config, null)
+            assertFalse(config, cleared.contains("secret"))
+            assertEquals(config, 0, Regex("""api_key\s*=""").findAll(cleared).count())
+
+            val replaced = writeApiKey(config, "new-key")
+            assertEquals(config, "new-key", parseApiKey(replaced))
+            assertFalse(config, replaced.contains("secret"))
+            assertEquals(config, 1, Regex("""api_key\s*=""").findAll(replaced).count())
+        }
+    }
+
+    @Test
+    fun `an unparsed api_key value is still replaced, not duplicated`() {
+        val config = "[auth]\napi_key = 12345\n"
+        assertNull(parseApiKey(config))
+        val replaced = writeApiKey(config, "new-key")
+        assertEquals("new-key", parseApiKey(replaced))
+        assertEquals(1, Regex("""api_key\s*=""").findAll(replaced).count())
+    }
+
+    @Test
+    fun `a multi-line value elsewhere isn't read as part of the auth section`() {
+        val q = "\"\"\""
+        val config = "[notes]\ntext = $q\n[auth]\napi_key = \"fake\"\n$q\n"
+        assertNull(parseApiKey(config))
+        assertEquals(config, writeApiKey(config, null))
+    }
+
+    @Test
+    fun `clearing the key keeps every other line, blank lines included`() {
+        val q = "\"\"\""
+        val config = "address = \"127.0.0.1\"\n\n\n\n[notes]\ntext = $q\na\n\n\n\nb$q\n\n[auth]\napi_key = \"k\"\n"
+        assertEquals(
+            "address = \"127.0.0.1\"\n\n\n\n[notes]\ntext = $q\na\n\n\n\nb$q\n\n[auth]\n",
+            writeApiKey(config, null),
+        )
+        val noKey = "address = \"127.0.0.1\"\n\n\n\nport = 5600\n"
+        assertEquals(noKey, writeApiKey(noKey, null))
+    }
+
+    @Test
     fun `roundtrip preserves special regex and TOML characters in key`() {
         val special = """key${'$'}1\with"quotes"""
         val written = writeApiKey("[auth]\napi_key = \"old\"\n", special)
