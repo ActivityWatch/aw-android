@@ -418,16 +418,23 @@ class SyncInterface(context: Context) {
                 // a successful sync, the failure status must still carry the report
                 // (counts/warnings) instead of erasing what the pass actually did.
                 var nativeStatus: SyncStatus? = null
+                // The native sync can't be interrupted once it starts, so a cancelled worker
+                // must not reach it: anything it started would outlive the worker and hold
+                // syncInFlight until it finished.
+                fun cancelledBefore(step: String): Boolean {
+                    if (!cancelRequested) return false
+                    Log.i(TAG, "$operation cancelled before $step")
+                    handler.post { callback(false, "sync cancelled") }
+                    return true
+                }
                 try {
-                    if (cancelRequested) {
-                        Log.i(TAG, "$operation cancelled before native execution")
-                        handler.post { callback(false, "sync cancelled") }
-                        return@execute
-                    }
+                    if (cancelledBefore("setup")) return@execute
                     // Alarm workers can recreate the process without BackgroundService.
                     // Start and probe the local HTTP server before JNI tries to pull/push.
                     ensureSyncServer(appContext)
+                    // Can wait on a shared lock and scan folders, so cancel() may land here.
                     ensureLegacyFoldersMigrated()
+                    if (cancelledBefore("native execution")) return@execute
                     val response = syncFn()
                     val status = SyncStatus.fromJniResponse(response, System.currentTimeMillis())
                     nativeStatus = status
