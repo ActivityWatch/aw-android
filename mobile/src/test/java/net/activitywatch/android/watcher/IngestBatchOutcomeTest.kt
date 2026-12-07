@@ -142,17 +142,17 @@ class IngestBatchOutcomeTest {
         assertEquals(1, Datastore.sessionWrites)
         assertEquals(1, Datastore.unlockWrites)
 
-        // The next read sees the actual saved rows instead of the corrupt cursor.
-        Datastore.events[SESSION_BUCKET_ID] =
-            """[{"timestamp": "${Instant.ofEpochMilli(boundary + 10_000)}", "data": {}}]"""
-        Datastore.events[UNLOCK_BUCKET_ID] =
-            """[{"timestamp": "${Instant.ofEpochMilli(boundary + 5_000)}", "data": {}}]"""
+        // Writes update the shadow's stored rows, so this handoff must happen without
+        // the test replacing the read response. Keep the corrupt historical row too.
+        assertEquals(3, JSONArray(Datastore.events[SESSION_BUCKET_ID]).length())
         val next = watcher()
         next.processEventsSinceLastUpdate()
         assertEquals(Instant.ofEpochMilli(boundary + 10_000), next.lastUpdated)
         assertFalse(preferences.contains(SESSION_BUCKET_ID))
         assertFalse(preferences.contains(UNLOCK_BUCKET_ID))
         assertEquals("stored unlock must not be replayed", 1, Datastore.unlockWrites)
+        assertEquals("only the newest session is extended, not duplicated",
+            3, JSONArray(Datastore.events[SESSION_BUCKET_ID]).length())
     }
 
     @Test
@@ -290,6 +290,23 @@ class IngestBatchOutcomeTest {
     }
 
     @Test
+    fun interruptedLockWaitFailsAsAnIngestFailureAndPreservesInterrupt() {
+        val result = background.submit<Boolean> {
+            Thread.currentThread().interrupt()
+            try {
+                assertThrows(SessionEventWatcher.IngestFailedException::class.java) {
+                    watcher().processEventsSinceLastUpdate()
+                }
+                Thread.currentThread().isInterrupted
+            } finally {
+                Thread.interrupted() // Do not leak the interrupt to the executor's next task.
+            }
+        }
+        assertTrue(result.get(5, TimeUnit.SECONDS))
+        assertEquals(0, UsageSource.queries)
+    }
+
+    @Test
     fun awaitableEntryPointSurvivesAFailedBatch() {
         Datastore.events[SESSION_BUCKET_ID] = """{"error": "read failed"}"""
         val watcher = watcher()
@@ -385,12 +402,31 @@ class IngestBatchOutcomeTest {
         fun heartbeatHelper(
             bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject, pulsetime: Double,
         ) {
-            if (bucket_id == UNLOCK_BUCKET_ID) unlockWrites++
+            if (bucket_id == UNLOCK_BUCKET_ID) {
+                unlockWrites++
+                saveNewest(bucket_id, timestamp, duration, data)
+            }
         }
 
         @Implementation
         fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject) {
             sessionWrites++
+            saveNewest(bucket_id, timestamp, duration, data)
+        }
+
+        private fun saveNewest(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
+            val old = JSONArray(events[bucketId] ?: "[]")
+            val saved = JSONObject().put("timestamp", timestamp.toString())
+                .put("duration", duration).put("data", data)
+            // getEventsJSON returns descending starttime. A successful post-boundary
+            // write becomes the newest row; it does not erase the corrupt history.
+            val newest = old.optJSONObject(0)
+            val extendsNewest = newest != null &&
+                newest.optString("timestamp") == timestamp.toString() &&
+                newest.optJSONObject("data")?.toString() == data.toString()
+            val rows = JSONArray().put(saved)
+            for (i in (if (extendsNewest) 1 else 0) until old.length()) rows.put(old[i])
+            events[bucketId] = rows.toString()
         }
     }
 }

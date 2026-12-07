@@ -147,7 +147,13 @@ class SessionEventWatcher(val context: Context) {
      *   was not queried; screen-state ingest (Android 10+) may already have run.
      */
     fun processEventsSinceLastUpdate(): Int {
-        if (!lock.tryLock(lockWaitMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+        val acquired = try {
+            lock.tryLock(lockWaitMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IngestFailedException("Interrupted while waiting for session ingest", e)
+        }
+        if (!acquired) {
             throw IngestFailedException("Another session ingest held the lock for over ${lockWaitMillis}ms")
         }
         try {
