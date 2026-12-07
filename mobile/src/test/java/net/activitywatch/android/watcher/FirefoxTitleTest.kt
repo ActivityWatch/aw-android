@@ -150,4 +150,46 @@ class FirefoxTitleTest {
         method.invoke(service, browser, event, false)
         assertEquals("", tracker.handleUrl(null, null)!!.title)
     }
+
+    @Test
+    fun `detected browser reads page title from active window root on sourceless retry event`() {
+        val detectedGeckoFork = "org.mozilla.firefox_beta"
+        WebWatcher::class.java.getDeclaredField("detectedBrowsers")
+            .apply { isAccessible = true }.set(service, mapOf(detectedGeckoFork to 1L))
+        WebWatcher::class.java.getDeclaredField("probeMemory")
+            .apply { isAccessible = true }.set(service, BrowserProbeMemory(null) {})
+
+        val root = AccessibilityNodeInfo.obtain().apply { packageName = detectedGeckoFork }
+        val page = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            text = "Recovered Title"
+        }
+        val toolbar = AccessibilityNodeInfo.obtain().apply {
+            viewIdResourceName = "ADDRESSBAR_URL_BOX"
+            contentDescription = "example.org/retry. Search or enter address"
+        }
+        shadowOf(root).addChild(page)
+        shadowOf(root).addChild(toolbar)
+        // Framework by-id queries (tried first for detected browsers) require sealed nodes.
+        AccessibilityNodeInfo::class.java.getDeclaredMethod("setSealed", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(root, true)
+        shadowOf(service).setRootInActiveWindow(root)
+
+        val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
+            .apply { isAccessible = true }.get(service) as BrowserSessionTracker
+
+        // Probe follow-ups construct a synthetic TYPE_WINDOW_CONTENT_CHANGED with source == null.
+        val syntheticRetry = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+            packageName = detectedGeckoFork
+        }
+        val method = WebWatcher::class.java.getDeclaredMethod(
+            "processBrowserEvent", String::class.java, AccessibilityEvent::class.java,
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        method.invoke(service, detectedGeckoFork, syntheticRetry, false)
+
+        val completed = tracker.handleUrl(null, null)!!
+        assertEquals("example.org/retry", completed.url)
+        assertEquals("Recovered Title", completed.title)
+    }
 }

@@ -235,6 +235,18 @@ class WebWatcher : AccessibilityService() {
         // WebView walk below.
         val isKnownBrowser = isTrackedBrowser(packageName)
 
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // TYPE_WINDOWS_CHANGED always carries UNDEFINED_WINDOW_ID (-1), not a window id.
+            // Recording -1 in lastWindowId would make a subsequent lockscreen windows-changed
+            // event appear unchanged (com.android.systemui's own events are ignored).
+            if (sessionTracker.currentBrowser != null && !browserIsActiveWindow()) {
+                Log.i(TAG, "Active window left tracked browser on windows change; ending session")
+                lastWindowId = null
+                handleUrl(null, newBrowser = null)
+            }
+            return
+        }
+
         val windowChanged = windowChanged(event.windowId)
         lastWindowId = event.windowId
 
@@ -264,11 +276,15 @@ class WebWatcher : AccessibilityService() {
             }
 
             // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
-            // find the title beneath event.source. Read only this browser's active root.
-            val titleRoot = if (browser in GECKO_BROWSER_PACKAGES) rootInActiveWindow else event.source
+            // find the title beneath event.source. Runtime-detected browsers (including
+            // Gecko forks) and sourceless probe-retry events also need the active root.
+            val preferActiveRoot = browser in GECKO_BROWSER_PACKAGES || browser in detectedBrowsers
+            val eventSource = if (preferActiveRoot) null else event.source
+            val usingActiveRoot = eventSource == null
+            val titleRoot = eventSource ?: rootInActiveWindow
             titleRoot?.let { source ->
                 try {
-                    if (browser in GECKO_BROWSER_PACKAGES && source.packageName?.toString() != browser) return@let
+                    if (usingActiveRoot && source.packageName?.toString() != browser) return@let
                     when (val delay = titleGate.delayBeforeLookup(browser, sessionTracker.hasTitle)) {
                         null -> {}
                         0L -> lookUpTitle(source)
