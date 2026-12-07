@@ -93,7 +93,13 @@ class UsageStatsWatcher constructor(val context: Context) {
             val accessibilityManager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
             val accessibilityServices = accessibilityManager.getEnabledAccessibilityServiceList(
                 AccessibilityEvent.TYPES_ALL_MASK)
-            return accessibilityServices.any { it.id.contains(context.packageName) }
+            return accessibilityServices.any {
+                isOwnAccessibilityService(
+                    servicePackageName = it.resolveInfo?.serviceInfo?.packageName,
+                    serviceId = it.id,
+                    appPackageName = context.packageName,
+                )
+            }
         }
     }
 
@@ -354,4 +360,16 @@ class UsageStatsWatcher constructor(val context: Context) {
      */
     fun isUsingDiscreteEvents(): Boolean = useSessionBasedEvents
 
+}
+
+internal fun isOwnAccessibilityService(
+    servicePackageName: String?,
+    serviceId: String?,
+    appPackageName: String,
+): Boolean {
+    if (!servicePackageName.isNullOrEmpty()) {
+        return servicePackageName == appPackageName
+    }
+    val idPkg = serviceId?.substringBefore('/', missingDelimiterValue = "") ?: return false
+    return idPkg == appPackageName
 }
