@@ -32,16 +32,20 @@ private fun extractTextByViewId(
     source ?: return null
     val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
     try {
-        val node = nodes.firstOrNull()?.takeUnless { ignoreFocused && it.isFocused }
-        return processExtractedText(node?.text?.toString())
+        val node = nodes.firstOrNull()
+        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
     } finally {
         nodes.forEach { it.recycle() }
         source.recycle()
     }
 }
 
-private fun extractTextByViewId(event: AccessibilityEvent, viewId: String): String? =
-    extractTextByViewId(event.source, viewId)
+private fun extractTextByViewId(
+    event: AccessibilityEvent,
+    viewId: String,
+    ignoreFocused: Boolean = false,
+): String? =
+    extractTextByViewId(event.source, viewId, ignoreFocused)
 
 class WebWatcher : AccessibilityService() {
 
@@ -99,8 +103,11 @@ class WebWatcher : AccessibilityService() {
         },
     )
 
+    // ignoreFocused: Chrome's NTP omnibox / focused url_bar holds typed text and
+    // the "Search or type URL" placeholder. Recording those as visits leaked
+    // keystrokes (aw-android#409). Same skip Brave already uses.
     private fun extractChromiumUrl(packageName: String, event: AccessibilityEvent): String? =
-        extractTextByViewId(event, "$packageName:id/url_bar")
+        extractTextByViewId(event, "$packageName:id/url_bar", ignoreFocused = true)
 
     private fun extractGeckoUrl(packageName: String, event: AccessibilityEvent): String? =
         // Compose toolbar (current)
