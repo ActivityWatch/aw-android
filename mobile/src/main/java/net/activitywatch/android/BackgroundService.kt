@@ -160,6 +160,10 @@ class BackgroundService : Service() {
                     return@launch
                 }
                 migrateSyncFoldersBeforeServer(this@BackgroundService)
+                if (serviceDestroyed) {
+                    Log.i(TAG, "Service destroyed during sync-folder migration; skipping server start")
+                    return@launch
+                }
                 // Under the same lock as the migration so overlapping
                 // onStartCommand invocations and the deferred rewrite thread
                 // can never interleave with the server opening the database.
