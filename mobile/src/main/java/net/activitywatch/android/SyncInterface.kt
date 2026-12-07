@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
@@ -643,6 +644,15 @@ class SyncInterface(context: Context) {
                         counts[1]++
                         continue
                     }
+                    // Providers can silently uniquify or rename created files (e.g. "sync (1).db").
+                    // Writing into a renamed file would be deleted immediately by stale-DB cleanup
+                    // while falsely reporting success.
+                    if (existingFile == null && dest.name != entry.name) {
+                        Log.w(TAG, "SAF created '${dest.name}' instead of '${entry.name}'; refusing renamed mirror file")
+                        dest.delete()
+                        counts[1]++
+                        continue
+                    }
                     val out = appContext.contentResolver.openOutputStream(dest.uri, "wt")
                     if (out == null) {
                         Log.w(TAG, "Null output stream for ${entry.name} in SAF dir")
@@ -757,11 +767,19 @@ class SyncInterface(context: Context) {
                 if (deviceId != null) {
                     // Scoped deletion: only remove this device's subdirectory, and
                     // only drop the hostname dir itself when nothing else remains.
-                    // A dir holding other devices' data is never destroyed.
-                    val deviceDir = stale.findFile(deviceId)
-                    val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
-                    val empty = stale.listFiles().isEmpty()
-                    deviceGone && (!empty || stale.delete())
+                    // Verify via ContentResolver.query directly so a transient SAF query
+                    // failure (which DocumentFile.listFiles() silently maps to emptyArray())
+                    // can never trigger recursive deletion of peer data.
+                    val initialCount = querySafChildCountOrNull(stale)
+                    if (initialCount == null) {
+                        Log.w(TAG, "Leaving stale SAF hostname dir '$name'; could not verify contents")
+                        false
+                    } else {
+                        val deviceDir = stale.findFile(deviceId)
+                        val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
+                        val remainingCount = if (deviceGone) querySafChildCountOrNull(stale) else null
+                        deviceGone && remainingCount != null && (remainingCount > 0 || stale.delete())
+                    }
                 } else {
                     // Without the local device id we cannot tell whether a legacy
                     // hostname dir belongs to this device; deleting it wholesale
@@ -774,6 +792,31 @@ class SyncInterface(context: Context) {
             } else {
                 Log.w(TAG, "Could not remove stale SAF hostname dir '$name'")
             }
+        }
+    }
+
+    private fun querySafChildCountOrNull(dir: DocumentFile): Int? {
+        return try {
+            val uri = dir.uri
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return null
+                return File(path).listFiles()?.size
+            }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                uri,
+                DocumentsContract.getDocumentId(uri),
+            )
+            val cursor = appContext.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            ) ?: return null
+            cursor.use { it.count }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not verify SAF directory children for ${dir.name}: ${e.message}")
+            null
         }
     }
 
