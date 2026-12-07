@@ -192,4 +192,53 @@ class FirefoxTitleTest {
         assertEquals("example.org/retry", completed.url)
         assertEquals("Recovered Title", completed.title)
     }
+
+    @Test
+    fun `detected browser reads page title from active window root when event source is toolbar`() {
+        val detectedGeckoFork = "org.mozilla.iceraven"
+        WebWatcher::class.java.getDeclaredField("detectedBrowsers")
+            .apply { isAccessible = true }.set(service, mapOf(detectedGeckoFork to 1L))
+        WebWatcher::class.java.getDeclaredField("probeMemory")
+            .apply { isAccessible = true }.set(service, BrowserProbeMemory(null) {})
+
+        val root = AccessibilityNodeInfo.obtain().apply { packageName = detectedGeckoFork }
+        val page = AccessibilityNodeInfo.obtain().apply {
+            className = "android.webkit.WebView"
+            text = "Toolbar Sibling Title"
+        }
+        val toolbar = AccessibilityNodeInfo.obtain().apply {
+            packageName = detectedGeckoFork
+            viewIdResourceName = "ADDRESSBAR_URL_BOX"
+            contentDescription = "example.org/toolbar. Search or enter address"
+        }
+        shadowOf(root).addChild(page)
+        shadowOf(root).addChild(toolbar)
+        val setSealed = AccessibilityNodeInfo::class.java.getDeclaredMethod(
+            "setSealed",
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        setSealed.invoke(root, true)
+        setSealed.invoke(toolbar, true)
+        shadowOf(service).setRootInActiveWindow(root)
+
+        val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
+            .apply { isAccessible = true }.get(service) as BrowserSessionTracker
+
+        // Non-null toolbar source: page WebView is a sibling under root, not a child of toolbar,
+        // so removing `browser in detectedBrowsers` from preferActiveRoot would miss the title.
+        val toolbarEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+            packageName = detectedGeckoFork
+        }
+        shadowOf(toolbarEvent).setSourceNode(toolbar)
+
+        val method = WebWatcher::class.java.getDeclaredMethod(
+            "processBrowserEvent", String::class.java, AccessibilityEvent::class.java,
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        method.invoke(service, detectedGeckoFork, toolbarEvent, false)
+
+        val completed = tracker.handleUrl(null, null)!!
+        assertEquals("example.org/toolbar", completed.url)
+        assertEquals("Toolbar Sibling Title", completed.title)
+    }
 }
