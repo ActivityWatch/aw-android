@@ -38,7 +38,7 @@ import org.threeten.bp.Instant
 
 /**
  * A session batch either persists what Android reported or fails visibly: an unreadable
- * cursor falls back to the newest readable one and never replays history from epoch zero,
+ * cursor establishes a persistent recovery boundary instead of replaying stored history,
  * a contended call waits for the running ingest, and the worker retries a failed batch
  * instead of reporting success.
  */
@@ -57,6 +57,7 @@ class IngestBatchOutcomeTest {
     fun setup() {
         AndroidThreeTen.init(context)
         Datastore.reset()
+        context.getSharedPreferences("session-ingest-recovery", Context.MODE_PRIVATE).edit().clear().commit()
         UsageSource.queries = 0
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
@@ -91,45 +92,121 @@ class IngestBatchOutcomeTest {
     private val missing = """{"duration": 60, "data": {}}"""
     private val malformed = """{"timestamp": "not a time", "duration": 60, "data": {}}"""
 
-    /** A full scan window of unreadable rows: the resume point is genuinely unknown. */
     private fun unreadableWindow(): String =
-        List(SessionEventWatcher.CURSOR_SCAN_LIMIT) { malformed }.joinToString(",", "[", "]")
+        List(20) { malformed }.joinToString(",", "[", "]")
 
     @Test
-    fun missingNewestSessionStartFallsBackToTheNextReadableEvent() {
+    fun corruptNewestSessionDoesNotReplayOlderStoredSessionsAndKeepsItsRecoveryBoundary() {
+        Datastore.events[SESSION_BUCKET_ID] = "[$missing, $readable]"
+        val usage = shadowOf(context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
+        val oldStart = Instant.parse("2026-11-06T08:00:00Z").toEpochMilli()
+        usage.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
+            .setPackage("example.old").setClass("Main").setTimeStamp(oldStart)
+            .setEventType(UsageEvents.Event.ACTIVITY_RESUMED).build())
+        usage.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
+            .setPackage("example.old").setClass("Main").setTimeStamp(oldStart + 60_000)
+            .setEventType(UsageEvents.Event.ACTIVITY_PAUSED).build())
+
+        val before = System.currentTimeMillis()
+        val first = watcher()
+        assertEquals("must not reinsert the older stored session", 0, first.processEventsSinceLastUpdate())
+        val boundary = first.lastUpdated!!
+        assertTrue(boundary.toEpochMilli() >= before)
+        assertEquals(0, Datastore.sessionWrites)
+        // A new watcher (as on the next worker/app launch), with the corrupt newest row
+        // still in place, must retain the boundary rather than moving it forward forever.
+        val next = watcher()
+        assertEquals(0, next.processEventsSinceLastUpdate())
+        assertEquals(boundary, next.lastUpdated)
+    }
+
+    @Test
+    fun recoveryCollectsNewSessionsAndUnlocksThenHandsOffToReadableCursors() {
+        val boundary = Instant.parse("2026-11-06T09:00:00Z").toEpochMilli()
+        val preferences = context.getSharedPreferences("session-ingest-recovery", Context.MODE_PRIVATE)
+        preferences.edit().putLong(SESSION_BUCKET_ID, boundary)
+            .putLong(UNLOCK_BUCKET_ID, boundary).commit()
+        Datastore.events[SESSION_BUCKET_ID] = "[$malformed, $readable]"
+        Datastore.events[UNLOCK_BUCKET_ID] = "[$missing, $readable]"
+        val usage = shadowOf(context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
+        fun event(type: Int, at: Long) {
+            usage.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
+                .setPackage("example.new").setClass("Main").setTimeStamp(at)
+                .setEventType(type).build())
+        }
+        event(UsageEvents.Event.ACTIVITY_RESUMED, boundary + 10_000)
+        event(UsageEvents.Event.ACTIVITY_PAUSED, boundary + 70_000)
+        event(UsageEvents.Event.KEYGUARD_HIDDEN, boundary) // recovery lower bound is exclusive
+        event(UsageEvents.Event.KEYGUARD_HIDDEN, boundary + 5_000)
+        assertEquals(1, watcher().processEventsSinceLastUpdate())
+        assertEquals(1, Datastore.sessionWrites)
+        assertEquals(1, Datastore.unlockWrites)
+
+        // The next read sees the actual saved rows instead of the corrupt cursor.
+        Datastore.events[SESSION_BUCKET_ID] = """[{"timestamp": "2026-11-06T09:00:10Z", "data": {}}]"""
+        Datastore.events[UNLOCK_BUCKET_ID] = """[{"timestamp": "2026-11-06T09:00:05Z", "data": {}}]"""
+        val next = watcher()
+        next.processEventsSinceLastUpdate()
+        assertEquals(Instant.ofEpochMilli(boundary + 10_000), next.lastUpdated)
+        assertFalse(preferences.contains(SESSION_BUCKET_ID))
+        assertFalse(preferences.contains(UNLOCK_BUCKET_ID))
+        assertEquals("stored unlock must not be replayed", 1, Datastore.unlockWrites)
+    }
+
+    @Test
+    fun failedReadStillAbortsWithoutChangingCursorOrQueryingHistory() {
+        Datastore.events[SESSION_BUCKET_ID] = """{"error": "read failed"}"""
+        assertBatchFailsWithoutQuerying(watcher())
+    }
+
+    @Test
+    fun missingNewestSessionStartEstablishesRecoveryBoundary() {
         Datastore.events[SESSION_BUCKET_ID] = "[$missing, $readable]"
         val watcher = watcher()
+        val before = System.currentTimeMillis()
         assertEquals(0, watcher.processEventsSinceLastUpdate())
-        assertEquals(Instant.parse("2026-11-06T08:00:00Z"), watcher.lastUpdated)
+        assertTrue(watcher.lastUpdated!!.toEpochMilli() >= before)
         assertEquals(1, UsageSource.queries)
     }
 
     @Test
-    fun malformedNewestUnlockFallsBackToTheNextReadableEvent() {
+    fun malformedNewestUnlockDoesNotReplayStoredUnlocks() {
         Datastore.events[UNLOCK_BUCKET_ID] = "[$malformed, $readable]"
+        val usage = shadowOf(context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager)
+        usage.addEvent(ShadowUsageStatsManager.EventBuilder.buildEvent()
+            .setTimeStamp(Instant.parse("2026-11-06T09:00:00Z").toEpochMilli())
+            .setEventType(UsageEvents.Event.KEYGUARD_HIDDEN).build())
         assertEquals(0, watcher().processEventsSinceLastUpdate())
-        assertEquals(1, UsageSource.queries)
+        assertEquals(0, Datastore.unlockWrites)
+        val preferences = context.getSharedPreferences("session-ingest-recovery", Context.MODE_PRIVATE)
+        val boundary = preferences.getLong(UNLOCK_BUCKET_ID, -1)
+        assertTrue(boundary >= 0)
+        assertEquals(0, watcher().processEventsSinceLastUpdate())
+        assertEquals(boundary, preferences.getLong(UNLOCK_BUCKET_ID, -1))
+        assertEquals(0, Datastore.unlockWrites)
     }
 
     @Test
-    fun bucketWithNoReadableStartCountsAsEmpty() {
+    fun bucketWithNoReadableStartDoesNotCountAsEmpty() {
         Datastore.events[SESSION_BUCKET_ID] = "[$malformed]"
         val watcher = watcher()
         assertEquals(0, watcher.processEventsSinceLastUpdate())
-        assertEquals(null, watcher.lastUpdated)
+        assertTrue(watcher.lastUpdated != null)
         assertEquals(1, UsageSource.queries)
     }
 
     @Test
-    fun fullWindowOfUnreadableSessionStartsFailsWithoutReplay() {
+    fun fullWindowOfUnreadableSessionStartsRecoversWithoutReplay() {
         Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
-        assertBatchFailsWithoutQuerying(watcher())
+        assertEquals(0, watcher().processEventsSinceLastUpdate())
+        assertEquals(0, Datastore.sessionWrites)
     }
 
     @Test
-    fun fullWindowOfUnreadableUnlockStartsFailsWithoutReplay() {
+    fun fullWindowOfUnreadableUnlockStartsRecoversWithoutReplay() {
         Datastore.events[UNLOCK_BUCKET_ID] = unreadableWindow()
-        assertBatchFailsWithoutQuerying(watcher())
+        assertEquals(0, watcher().processEventsSinceLastUpdate())
+        assertEquals(0, Datastore.unlockWrites)
     }
 
     @Test
@@ -202,7 +279,7 @@ class IngestBatchOutcomeTest {
 
     @Test
     fun awaitableEntryPointSurvivesAFailedBatch() {
-        Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
+        Datastore.events[SESSION_BUCKET_ID] = """{"error": "read failed"}"""
         val watcher = watcher()
         // MainActivity.onResume awaits this without a catch; a failed batch must not crash it.
         background.submit { kotlinx.coroutines.runBlocking { watcher.sendSessionEventsSuspend() } }
@@ -217,10 +294,10 @@ class IngestBatchOutcomeTest {
     }
 
     @Test
-    fun workerRetriesAnUnreadableCursor() {
+    fun workerRecoversAnUnreadableCursorWithoutStalling() {
         Datastore.events[SESSION_BUCKET_ID] = unreadableWindow()
-        assertEquals(ListenableWorker.Result.retry(), runWorker())
-        assertEquals(0, UsageSource.queries)
+        assertEquals(ListenableWorker.Result.success(), runWorker())
+        assertEquals(1, UsageSource.queries)
     }
 
     @Test
@@ -264,10 +341,14 @@ class IngestBatchOutcomeTest {
         companion object {
             val events = mutableMapOf<String, String>()
             @Volatile var failConstruction = false
+            var sessionWrites = 0
+            var unlockWrites = 0
 
             fun reset() {
                 events.clear()
                 failConstruction = false
+                sessionWrites = 0
+                unlockWrites = 0
             }
         }
 
@@ -291,9 +372,13 @@ class IngestBatchOutcomeTest {
         @Implementation
         fun heartbeatHelper(
             bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject, pulsetime: Double,
-        ) {}
+        ) {
+            if (bucket_id == UNLOCK_BUCKET_ID) unlockWrites++
+        }
 
         @Implementation
-        fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject) {}
+        fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject) {
+            sessionWrites++
+        }
     }
 }

@@ -40,9 +40,6 @@ class SessionEventWatcher(val context: Context) {
         // How long a caller waits for another ingest to finish before failing its own batch.
         // Bounded so a stuck ingest can't pin a WorkManager or broadcast thread indefinitely.
         @Volatile internal var lockWaitMillis = 30_000L
-
-        // Stored events read back to find a resume point when the newest is unreadable.
-        internal const val CURSOR_SCAN_LIMIT = 20
     }
 
     /**
@@ -86,39 +83,55 @@ class SessionEventWatcher(val context: Context) {
     // replay would then be inserted as a second copy.
     private var lastStoredData: JSONObject? = null
 
-    private class Cursor(val event: JSONObject, val start: Instant)
+    private class Cursor(val event: JSONObject?, val start: Instant)
+
+    private val recovery by lazy {
+        context.applicationContext.getSharedPreferences("session-ingest-recovery", Context.MODE_PRIVATE)
+    }
 
     /**
-     * The newest event in [bucketId] with a readable start, or null for an empty bucket.
+     * Resume inclusively only from the newest stored event, which the server can extend.
+     * Falling back to an older event replays it through a newest-only merge and duplicates it.
      *
-     * An unreadable timestamp on the newest row falls back to the next readable one rather
-     * than failing every later batch on the same persistent row. A bucket whose whole
-     * history has no readable start holds nothing a replay could duplicate, so it counts
-     * as empty. Only a full window of unreadable rows fails: the resume point is unknown,
-     * and replaying from epoch 0 would duplicate everything Android still retains.
+     * If the newest start is unreadable, preserve the rows and persist a recovery boundary
+     * at now. This deliberately forgoes ambiguous retained history rather than inflating
+     * totals or permanently stalling collection. Keep that boundary across watcher/process
+     * restarts until a newer readable event takes over; do not advance it on every retry.
      */
     private fun readCursor(bucketId: String): Cursor? {
         val ri = rustInterface() ?: return null
         val events = try {
-            ri.getEventsJSON(bucketId, limit = CURSOR_SCAN_LIMIT)
+            ri.getEventsJSON(bucketId, limit = 1)
         } catch (e: JSONException) {
             // Distinct from an empty bucket: the read failed, so the caller must not treat
             // this as "no session stored yet" and re-derive one.
             throw IngestFailedException("Could not read the last event from '$bucketId'", e)
         }
-        for (i in 0 until events.length()) {
-            val event = events.optJSONObject(i) ?: continue
-            val start = parseAwTimestamp(event.optString("timestamp")) ?: continue
-            if (i > 0) Log.w(TAG, "Skipped $i stored event(s) without a readable start in '$bucketId'")
+        if (events.length() == 0) {
+            // A deleted/recreated bucket is genuinely empty and can backfill normally.
+            if (recovery.contains(bucketId) && !recovery.edit().remove(bucketId).commit()) {
+                throw IngestFailedException("Could not clear recovery boundary for '$bucketId'")
+            }
+            return null
+        }
+        val event = events.optJSONObject(0)
+        val start = event?.let { parseAwTimestamp(it.optString("timestamp")) }
+        val boundary = if (recovery.contains(bucketId)) recovery.getLong(bucketId, 0L) else null
+        if (start != null && (boundary == null || start.toEpochMilli() >= boundary)) {
+            if (boundary != null && !recovery.edit().remove(bucketId).commit()) {
+                throw IngestFailedException("Could not clear recovery boundary for '$bucketId'")
+            }
             return Cursor(event, start)
         }
-        if (events.length() >= CURSOR_SCAN_LIMIT) {
-            throw IngestFailedException(
-                "No readable start in the newest $CURSOR_SCAN_LIMIT events of '$bucketId'"
-            )
+        val resume = boundary ?: System.currentTimeMillis().also {
+            // Synchronous persistence: a restart must not move this forward and lose more
+            // history. A persistence failure is a failed batch, not permission to replay.
+            if (!recovery.edit().putLong(bucketId, it).commit()) {
+                throw IngestFailedException("Could not save recovery boundary for '$bucketId'")
+            }
+            Log.e(TAG, "Unreadable newest start in '$bucketId'; resuming at $it without backfill")
         }
-        if (events.length() > 0) Log.w(TAG, "No stored event in '$bucketId' has a readable start")
-        return null
+        return Cursor(null, Instant.ofEpochMilli(resume))
     }
 
     /**
