@@ -192,6 +192,13 @@ class SyncInterface(context: Context) {
      * window to at most the file currently being written when cancellation is requested.
      */
     @Volatile private var cancelRequested = false
+
+    /**
+     * True while this instance's full sync holds [syncInFlight]. The guard is shared by every
+     * instance, so [cancel] must only release it when this instance owns it and its queued
+     * task was removed before starting.
+     */
+    @Volatile private var holdsSyncGuard = false
     
     /**
      * Legacy-folder migration is deferred to the first sync operation instead of
@@ -319,24 +326,37 @@ class SyncInterface(context: Context) {
         mirrorBeforeCallback: Boolean,
         callback: (Boolean, String) -> Unit
     ) {
+        if (cancelRequested) {
+            Log.i(TAG, "Sync cancelled before starting")
+            callback(false, "sync cancelled")
+            return
+        }
         if (!syncInFlight.compareAndSet(false, true)) {
             Log.i(TAG, "Sync already in flight; skipping concurrent call")
             callback(false, "skipped: sync already in flight")
             return
         }
-        val hostname = getDeviceName()
-        performSyncAsync(
-            "Full Sync",
-            { success, message ->
-                syncInFlight.set(false)
-                // Status persistence now happens in performSyncAsync, which has the
-                // parsed SyncReport; building it here again would discard the counts.
-                callback(success, message)
-            },
-            mirrorBeforeCallback
-        ) {
-            resetStagingOnce(hostname)
-            syncBoth(ServerPort.value, hostname)
+        holdsSyncGuard = true
+        try {
+            val hostname = getDeviceName()
+            performSyncAsync(
+                "Full Sync",
+                { success, message ->
+                    holdsSyncGuard = false
+                    syncInFlight.set(false)
+                    // Status persistence now happens in performSyncAsync, which has the
+                    // parsed SyncReport; building it here again would discard the counts.
+                    callback(success, message)
+                },
+                mirrorBeforeCallback
+            ) {
+                resetStagingOnce(hostname)
+                syncBoth(ServerPort.value, hostname)
+            }
+        } catch (t: Throwable) {
+            holdsSyncGuard = false
+            syncInFlight.set(false)
+            throw t
         }
     }
     
@@ -362,7 +382,8 @@ class SyncInterface(context: Context) {
     fun cancel() {
         cancelRequested = true
         val notStarted = activeExecutor?.shutdownNow().orEmpty()
-        if (notStarted.isNotEmpty()) {
+        if (holdsSyncGuard && notStarted.isNotEmpty()) {
+            holdsSyncGuard = false
             syncInFlight.set(false)
         }
     }
@@ -377,10 +398,19 @@ class SyncInterface(context: Context) {
         activeExecutor = executor
         val handler = Handler(Looper.getMainLooper())
 
-        // cancel() can land between publishing activeExecutor and this submission. The
-        // executor is then already shut down, the task never runs, and shutdownNow()
-        // reported nothing to clear, so report the failure here: the callback is what
-        // releases syncInFlight.
+        // cancel() can land before activeExecutor was published or between publishing it
+        // and submitting the task. In either case avoid running a cancelled sync and make
+        // sure the callback still runs to release syncInFlight.
+        if (cancelRequested) {
+            executor.shutdownNow()
+            Log.i(TAG, "$operation cancelled before submission")
+            handler.post { callback(false, "sync cancelled") }
+            return
+        }
+
+        // cancel() can land between the check above and this submission. The executor is
+        // then already shut down, the task never runs, and shutdownNow() reported nothing
+        // to clear, so report the failure here: the callback is what releases syncInFlight.
         try {
             executor.execute {
                 Log.i(TAG, "Starting sync operation: $operation")
@@ -389,6 +419,11 @@ class SyncInterface(context: Context) {
                 // (counts/warnings) instead of erasing what the pass actually did.
                 var nativeStatus: SyncStatus? = null
                 try {
+                    if (cancelRequested) {
+                        Log.i(TAG, "$operation cancelled before native execution")
+                        handler.post { callback(false, "sync cancelled") }
+                        return@execute
+                    }
                     // Alarm workers can recreate the process without BackgroundService.
                     // Start and probe the local HTTP server before JNI tries to pull/push.
                     ensureSyncServer(appContext)
@@ -418,7 +453,7 @@ class SyncInterface(context: Context) {
                     }
                     persistSyncStatus(status)
                     handler.post { callback(success, message) }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     val native = nativeStatus
                     val status = if (native != null && native.success) {
                         // The native sync itself completed; this failure came from the
@@ -428,18 +463,18 @@ class SyncInterface(context: Context) {
                         native.copy(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("$step: ${e.message}"),
+                            error = SyncStatus.normalizeError("$step: ${t.message}"),
                         )
                     } else {
                         SyncStatus(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("Exception: ${e.message}"),
+                            error = SyncStatus.normalizeError("${t.javaClass.simpleName}: ${t.message}"),
                         )
                     }
                     persistSyncStatus(status)
                     handler.post {
-                        Log.e(TAG, "$operation failed", e)
+                        Log.e(TAG, "$operation failed", t)
                         callback(false, status.error ?: "sync failed")
                     }
                 } finally {
