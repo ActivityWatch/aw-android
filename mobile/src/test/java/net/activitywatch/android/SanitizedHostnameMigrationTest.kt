@@ -585,5 +585,93 @@ class SanitizedHostnameMigrationTest {
             actions,
         )
     }
+
+    @Test
+    fun migrate_failedPrimaryMovePreservesSecondaryLegacyCopy() {
+        val sync = kotlin.io.path.createTempDirectory("aw-sync-failed-move").toFile()
+        try {
+            val firstCopy = File(sync, "Pixel 8/dev-1/sync.db")
+            val secondCopy = File(sync, "unknown/dev-1/sync.db")
+            assertTrue(firstCopy.parentFile!!.mkdirs())
+            assertTrue(secondCopy.parentFile!!.mkdirs())
+            firstCopy.writeText("first")
+            secondCopy.writeText("second")
+            // A regular file at the destination name is excluded from hostnameDirs during scan
+            // so the planner plans RenameHostnameDir("Pixel 8", "pixel_8") + DeleteStaleDeviceDir("unknown", "dev-1"),
+            // and the rename then fails because "pixel_8" already exists on disk.
+            val blockingFile = File(sync, "pixel_8").apply { writeText("blocker") }
+
+            val result = SanitizedHostnameMigration.migrateSyncFolders(
+                syncDir = sync,
+                currentHostname = "pixel_8",
+                legacyHostnames = listOf("Pixel 8", "unknown"),
+                localDeviceId = "dev-1",
+            )
+
+            assertEquals(0, result.moved)
+            assertEquals(3, result.failed)
+            assertEquals("first", firstCopy.readText())
+            assertEquals("second", secondCopy.readText())
+            assertEquals("blocker", blockingFile.readText())
+        } finally {
+            sync.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteEmptyHostnameDir_refusesDeletionWhenListFilesReturnsNull() {
+        val sync = kotlin.io.path.createTempDirectory("aw-sync-unreadable").toFile()
+        try {
+            val realDir = File(sync, "unknown")
+            val child = File(realDir, "keep.db")
+            assertTrue(realDir.mkdirs())
+            child.writeText("keep")
+
+            val unlistableDir = object : File(realDir.path) {
+                override fun listFiles(): Array<File>? = null
+            }
+            assertFalse(SanitizedHostnameMigration.deleteEmptyHostnameDir(unlistableDir))
+            assertEquals("keep", child.readText())
+
+            // Also verify applyFolderMigration refuses DeleteHostnameDir on a regular file (where File.listFiles() == null).
+            val regularFile = File(sync, "Pixel 8").apply { writeText("not-a-dir") }
+            val applied = SanitizedHostnameMigration.applyFolderMigration(
+                sync,
+                listOf(SanitizedHostnameMigration.FolderAction.DeleteHostnameDir("Pixel 8")),
+            )
+            assertEquals(0, applied)
+            assertEquals("not-a-dir", regularFile.readText())
+        } finally {
+            sync.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteEmptyHostnameDir_usesAtomicRmdirAndPreservesEntryAddedAfterListing() {
+        val sync = kotlin.io.path.createTempDirectory("aw-sync-toctou").toFile()
+        try {
+            val realDir = File(sync, "unknown")
+            assertTrue(realDir.mkdirs())
+            val lateArrival = File(realDir, "arrived-after-list.db")
+
+            val racingDir = object : File(realDir.path) {
+                override fun listFiles(): Array<File>? {
+                    val snapshot = super.listFiles()
+                    // Simulate a peer/sync write landing right after listFiles() saw an empty directory.
+                    lateArrival.writeText("important")
+                    return snapshot
+                }
+            }
+
+            assertFalse(
+                "Non-recursive rmdir must refuse deletion when a file appeared after listFiles()",
+                SanitizedHostnameMigration.deleteEmptyHostnameDir(racingDir),
+            )
+            assertTrue(realDir.isDirectory)
+            assertEquals("important", lateArrival.readText())
+        } finally {
+            sync.deleteRecursively()
+        }
+    }
 }
 

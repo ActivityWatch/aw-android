@@ -171,14 +171,25 @@ object SanitizedHostnameMigration {
 
     fun applyFolderMigration(syncDir: File, actions: List<FolderAction>): Int {
         var applied = 0
+        var moveOrRenameFailed = false
+        var plannedDestinationHostname: String? = null
+        val failedHostnames = mutableSetOf<String>()
         for (action in actions) {
             val ok =
                 when (action) {
-                    is FolderAction.RenameHostnameDir ->
-                        renameDir(File(syncDir, action.from), File(syncDir, action.to))
+                    is FolderAction.RenameHostnameDir -> {
+                        plannedDestinationHostname = action.to
+                        renameDir(File(syncDir, action.from), File(syncDir, action.to)).also { renamed ->
+                            if (!renamed) {
+                                moveOrRenameFailed = true
+                                failedHostnames.add(action.from)
+                            }
+                        }
+                    }
                     is FolderAction.MoveDeviceDir -> {
+                        plannedDestinationHostname = action.toHostname
                         val destHost = File(syncDir, action.toHostname)
-                        if (isCaseFoldedSameDir(syncDir, action.fromHostname, action.toHostname)) {
+                        val moved = if (isCaseFoldedSameDir(syncDir, action.fromHostname, action.toHostname)) {
                             // Case-insensitive storage: the legacy dir already is the
                             // current hostname dir, so the device dir is in place (#402).
                             true
@@ -191,39 +202,70 @@ object SanitizedHostnameMigration {
                                 File(destHost, action.deviceId),
                             )
                         }
+                        if (!moved) {
+                            moveOrRenameFailed = true
+                            failedHostnames.add(action.fromHostname)
+                        }
+                        moved
                     }
-                    is FolderAction.DeleteStaleDeviceDir ->
-                        deleteRecursively(File(File(syncDir, action.hostname), action.deviceId))
-                    is FolderAction.DeleteHostnameDir -> {
-                        val dir = File(syncDir, action.hostname)
-                        if (!dir.exists()) {
-                            true
+                    is FolderAction.DeleteStaleDeviceDir -> {
+                        val hasDestinationCopy = if (plannedDestinationHostname != null) {
+                            File(File(syncDir, plannedDestinationHostname), action.deviceId).isDirectory
                         } else {
-                            val entries = dir.listFiles()
-                            when {
-                                entries == null -> {
-                                    warn("Could not list ${dir.path}; refusing to delete")
-                                    false
-                                }
-                                entries.isNotEmpty() -> {
-                                    info("Leaving ${dir.path}; it still has other entries")
-                                    false
-                                }
-                                else -> {
-                                    // Atomic rmdir: refuses deletion if an entry appeared after listFiles().
-                                    dir.delete().also { deleted ->
-                                        if (!deleted && dir.exists()) {
-                                            warn("Could not delete empty directory ${dir.path}")
-                                        }
-                                    }
-                                }
+                            syncDir.listFiles()?.any { other ->
+                                other.isDirectory &&
+                                    isSafeDirName(other.name) &&
+                                    other.name != action.hostname &&
+                                    File(other, action.deviceId).isDirectory
+                            } == true
+                        }
+                        if (moveOrRenameFailed || !hasDestinationCopy) {
+                            warn(
+                                "Skipping stale device dir deletion for ${action.hostname}/${action.deviceId}; " +
+                                    "destination copy is not in place"
+                            )
+                            failedHostnames.add(action.hostname)
+                            false
+                        } else {
+                            deleteRecursively(File(File(syncDir, action.hostname), action.deviceId)).also { deleted ->
+                                if (!deleted) failedHostnames.add(action.hostname)
                             }
+                        }
+                    }
+                    is FolderAction.DeleteHostnameDir -> {
+                        if (action.hostname in failedHostnames) {
+                            false
+                        } else {
+                            deleteEmptyHostnameDir(File(syncDir, action.hostname))
                         }
                     }
                 }
             if (ok) applied++
         }
         return applied
+    }
+
+    internal fun deleteEmptyHostnameDir(dir: File): Boolean {
+        if (!dir.exists()) return true
+        val entries = dir.listFiles()
+        return when {
+            entries == null -> {
+                warn("Could not list ${dir.path}; refusing to delete")
+                false
+            }
+            entries.isNotEmpty() -> {
+                info("Leaving ${dir.path}; it still has other entries")
+                false
+            }
+            else -> {
+                // Atomic rmdir: refuses deletion if an entry appeared after listFiles().
+                dir.delete().also { deleted ->
+                    if (!deleted && dir.exists()) {
+                        warn("Could not delete empty directory ${dir.path}")
+                    }
+                }
+            }
+        }
     }
 
     fun migrateSyncFolders(
