@@ -121,7 +121,9 @@ class WebWatcher : AccessibilityService() {
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            }
             detectionExecutor.execute { refreshDetectedBrowsers() }
         }
     }
