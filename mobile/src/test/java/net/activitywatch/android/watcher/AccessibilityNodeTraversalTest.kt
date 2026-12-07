@@ -156,6 +156,30 @@ class AccessibilityNodeTraversalTest {
     }
 
     @Test
+    fun `findNode does not fetch children when descendInto rejects the root`() {
+        // Non-Gecko browsers pass event.source (often the WebView itself) as root.
+        // If that WebView has no title yet, findWebView must not walk its DOM children.
+        val page = Array(MAX_TRAVERSAL_NODES * 2) { FakeNode("nested_webview") }
+        val rootWebView = FakeNode("webview", *page)
+
+        val notFound = findNodeIn(rootWebView, ops, onLimit, descendInto = { it !== rootWebView }) {
+            it.id == "nested_webview"
+        }
+
+        assertNull(notFound)
+        assertEquals(0, ops.getChildCalls)
+        assertEquals(0, rootWebView.recycleCount)
+        assertTrue(warnings.isEmpty())
+
+        // A matching root itself is still returned even when descendInto rejects it.
+        val matchedRoot = findNodeIn(rootWebView, ops, onLimit, descendInto = { it !== rootWebView }) {
+            it.id == "webview"
+        }
+        assertSame(rootWebView, matchedRoot)
+        assertEquals(0, ops.getChildCalls)
+    }
+
+    @Test
     fun `traversal skips null children`() {
         val a = FakeNode("a")
         val root = FakeNode("root", null, a, null)

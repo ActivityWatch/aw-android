@@ -66,6 +66,7 @@ private fun <T : Any> traverse(
     visit: (T, Int) -> Boolean,
 ): T? {
     if (visit(root, 0)) return root
+    if (!descendInto(root)) return null
 
     var depthLimited = false
     var budgetExceeded = false
