@@ -24,7 +24,8 @@ internal class BrowserSessionTracker(
     private var lastBrowser: String? = null
     private var lastWindowTitle: String? = null
 
-    // The browser of the session in progress, if any.
+    // The url and browser of the session in progress, if any.
+    val currentUrl: String? get() = lastUrl
     val currentBrowser: String? get() = lastBrowser
 
     // Whether the current page's title has been seen since the url last changed.
