@@ -12,6 +12,7 @@ import org.json.JSONObject
 import org.threeten.bp.DateTimeUtils
 import org.threeten.bp.Instant
 import kotlinx.coroutines.*
+import kotlin.math.roundToLong
 
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
@@ -136,17 +137,32 @@ class SessionEventWatcher(val context: Context) {
         lastUpdated = lastSession?.let(::eventStart)
         Log.w(TAG, "lastUpdated: ${lastUpdated?.toString() ?: "never"}")
 
-        val startTimestamp = nextQueryStartTimestamp()
         val storedStart = lastUpdated?.toEpochMilli()
+        val storedDurationMs = lastSession?.let {
+            maxOf(0L, (it.optDouble("duration", 0.0) * 1000.0).roundToLong())
+        }
+        val storedEnd = if (storedStart != null && storedDurationMs != null) {
+            storedStart + storedDurationMs
+        } else {
+            null
+        }
+        val storedPackage = lastStoredData?.optString("package")?.takeIf { it.isNotEmpty() }
+        val queryStart = sessionQueryStartWithClockTolerance(storedStart)
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
+        val lastUnlockMs = lastUnlock?.toEpochMilli()
         val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart
+            queryStart, queryStartAfter(lastUnlock), storedStart
         )
-        val sessions = batch.sessions
-        val unlockTimestamps = batch.unlockTimestamps
+        val sessions = reconcileClockShiftedSessions(
+            batch.sessions,
+            storedStart = storedStart,
+            storedEnd = storedEnd,
+            storedPackage = storedPackage,
+        )
+        val unlockTimestamps = filterClockShiftedUnlocks(batch.unlockTimestamps, lastUnlockMs)
 
         var eventsSent = 0
 
