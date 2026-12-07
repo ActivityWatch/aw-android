@@ -813,7 +813,7 @@ class SyncInterface(context: Context) {
                 null,
                 null,
             ) ?: return null
-            cursor.use { it.count }
+            cursor.use { SafMirrorCleanup.completeChildCount(it) }
         } catch (e: Exception) {
             Log.w(TAG, "Could not verify SAF directory children for ${dir.name}: ${e.message}")
             null
