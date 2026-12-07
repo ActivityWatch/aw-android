@@ -113,8 +113,13 @@ class WebWatcher : AccessibilityService() {
         // Compose toolbar (current)
         extractFirefoxUrl(event)
             // View-based toolbar (older Firefox versions)
-            ?: extractTextByViewId(event, "$packageName:id/url_bar_title")
-            ?: extractTextByViewId(event, "$packageName:id/mozac_browser_toolbar_url_view")
+            ?: extractLegacyGeckoUrl(packageName) { event.source }
+            // A page event's subtree can miss the older toolbar, which sits beside the page.
+            ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
+
+    private fun extractLegacyGeckoUrl(packageName: String, source: () -> AccessibilityNodeInfo?): String? =
+        extractTextByViewId(source(), "$packageName:id/url_bar_title")
+            ?: extractTextByViewId(source(), "$packageName:id/mozac_browser_toolbar_url_view")
 
     // Installed apps that can open https links, other than the built-in browsers. Looked
     // up via PackageManager instead of scanning each app's accessibility tree, so events
@@ -140,9 +145,7 @@ class WebWatcher : AccessibilityService() {
         "app.vanadium.browser" -> extractChromiumUrl(packageName, event)
         // Page events omit Brave's toolbar; the focused address bar may show a search hint.
         "com.brave.browser" -> extractTextByViewId(rootInActiveWindow, "com.brave.browser:id/url_bar", ignoreFocused = true)
-        "org.mozilla.firefox",
-        "org.ironfoxoss.ironfox",
-        "org.mozilla.fennec_fdroid" -> extractGeckoUrl(packageName, event)
+        in GECKO_BROWSER_PACKAGES -> extractGeckoUrl(packageName, event)
         "com.sec.android.app.sbrowser" ->
             extractTextByViewId(event, "com.sec.android.app.sbrowser:id/location_bar_edit_text")
                 ?: extractTextByViewId(event, "com.sec.android.app.sbrowser:id/custom_tab_toolbar_url_bar_text")
@@ -156,8 +159,7 @@ class WebWatcher : AccessibilityService() {
             when (it) {
                 UrlBarStyle.CHROMIUM -> extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar", ignoreFocused = true)
                 UrlBarStyle.GECKO -> extractFirefoxUrl(event)
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar_title")
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/mozac_browser_toolbar_url_view")
+                    ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
             }
         }
         else -> null
@@ -446,20 +448,18 @@ class WebWatcher : AccessibilityService() {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
 
-        internal val GECKO_BROWSER_PACKAGES = setOf(
-            "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
+        internal val GECKO_BROWSER_PACKAGES = FIREFOX_PACKAGES + setOf(
+            "org.ironfoxoss.ironfox",
+            "org.mozilla.fennec_fdroid",
         )
 
         internal val KNOWN_BROWSER_PACKAGES = setOf(
             "com.android.chrome",
             "com.brave.browser",
-            "org.mozilla.firefox",
             "com.sec.android.app.sbrowser",
             "com.opera.browser",
             "com.microsoft.emmx",
             "app.vanadium.browser",
-            "org.ironfoxoss.ironfox",
-            "org.mozilla.fennec_fdroid",
-        )
+        ) + GECKO_BROWSER_PACKAGES
     }
 }
