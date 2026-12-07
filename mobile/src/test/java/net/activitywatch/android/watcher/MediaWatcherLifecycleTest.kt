@@ -4,10 +4,12 @@ import android.app.Application
 import android.content.Context
 import android.os.Handler
 import net.activitywatch.android.RustInterface
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -16,6 +18,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -33,33 +36,51 @@ class MediaWatcherLifecycleTest {
     private fun method(name: String) =
         MediaWatcher::class.java.getDeclaredMethod(name).apply { isAccessible = true }
 
-    @Test
-    fun `disconnect prevents in-flight poll from re-posting itself`() {
+    @Before
+    fun resetFake() {
         FakeRustInterface.throwLinkError = false
+        FakeRustInterface.bucketsError = null
+        FakeRustInterface.onConstruct = null
+        FakeRustInterface.createdBuckets.clear()
+    }
+
+    @Test
+    fun `a disconnect during a running poll leaves no poll queued`() {
+        // Bucket setup fails at first, so the poll's ensureInitialized() constructs a
+        // RustInterface again, which gives the test a point to hold the poll mid-run.
+        FakeRustInterface.bucketsError = "database is locked"
         val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
         try {
             val handler = field("handler").get(service) as Handler
             val pollingRunnable = field("pollingRunnable").get(service) as Runnable
+            service.onListenerConnected()
             shadowOf(handler.looper).idle()
 
-            // Simulate disconnect() landing on the main thread right before pollingRunnable finishes.
-            field("connected").set(service, true)
-            method("disconnect").invoke(service)
+            val running = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            FakeRustInterface.onConstruct = {
+                running.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            handler.post(pollingRunnable)
+            assertTrue(running.await(5, TimeUnit.SECONDS))
+
+            service.onListenerDisconnected()
+            release.countDown()
             shadowOf(handler.looper).idle()
 
-            pollingRunnable.run()
             assertFalse(
-                "disconnected pollingRunnable must not re-queue itself",
+                "a poll running at disconnect must not stay queued",
                 handler.hasCallbacks(pollingRunnable),
             )
         } finally {
+            FakeRustInterface.onConstruct = null
             service.onDestroy()
         }
     }
 
     @Test
     fun `reconnect still initializes RustInterface if early disconnect cleared onCreate init post`() {
-        FakeRustInterface.throwLinkError = false
         val service = Robolectric.buildService(MediaWatcher::class.java).get()
         val handlerThread = field("handlerThread").get(service) as android.os.HandlerThread
         val handler = Handler(handlerThread.looper)
@@ -85,14 +106,12 @@ class MediaWatcherLifecycleTest {
             shadowOf(handler.looper).idle()
             assertNull(field("ri").get(service))
         } finally {
-            FakeRustInterface.throwLinkError = false
             service.onDestroy()
         }
     }
 
     @Test
     fun `quick reconnect keeps polling after the previous teardown runs`() {
-        FakeRustInterface.throwLinkError = false
         val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
         try {
             val handler = field("handler").get(service) as Handler
@@ -125,40 +144,62 @@ class MediaWatcherLifecycleTest {
 
     @Test
     fun `a bucket error at startup is retried on the next poll`() {
-        FakeRustInterface.throwLinkError = false
-        FakeRustInterface.failCreateBucket = true
+        // The real createBucketHelper runs: the datastore fails to list buckets, which the
+        // helper logs and reports as not created rather than throwing.
+        FakeRustInterface.bucketsError = "database is locked"
         val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
         try {
             val handler = field("handler").get(service) as Handler
             service.onListenerConnected()
             shadowOf(handler.looper).idle()
-            assertNull(field("ri").get(service))
+            assertNull("ri must stay unset while the bucket is missing", field("ri").get(service))
+            assertTrue(FakeRustInterface.createdBuckets.isEmpty())
 
-            FakeRustInterface.failCreateBucket = false
+            FakeRustInterface.bucketsError = null
             shadowOf(handler.looper).idleFor(java.time.Duration.ofSeconds(15))
 
             assertNotNull("init must be retried after a datastore error", field("ri").get(service))
+            assertEquals(listOf("aw-watcher-android-media"), FakeRustInterface.createdBuckets)
         } finally {
-            FakeRustInterface.failCreateBucket = false
             service.onDestroy()
         }
     }
 
+    /**
+     * Replaces only the constructor (native library loading) and the native datastore
+     * calls, so the real bucket helpers run against them.
+     */
     @Implements(RustInterface::class, isInAndroidSdk = false)
     class FakeRustInterface {
+        @RealObject private lateinit var real: RustInterface
+
         companion object {
             @Volatile var throwLinkError = false
-            @Volatile var failCreateBucket = false
+            // Non-null: getBuckets() reports this error, as the JNI does when the datastore fails.
+            @Volatile var bucketsError: String? = null
+            @Volatile var onConstruct: (() -> Unit)? = null
+            val createdBuckets: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
         }
 
         @Implementation
         fun __constructor__(context: Context?) {
+            onConstruct?.invoke()
             if (throwLinkError) throw UnsatisfiedLinkError("libaw_server.so missing")
+            RustInterface::class.java.getDeclaredField("appContext").apply { isAccessible = true }
+                .set(real, context?.applicationContext)
         }
 
         @Implementation
-        fun createBucketHelper(bucketId: String, type: String, client: String) {
-            if (failCreateBucket) throw org.json.JSONException("getBuckets failed: database is locked")
+        fun getBuckets(): String =
+            bucketsError?.let { org.json.JSONObject().put("error", it).toString() }
+                ?: org.json.JSONObject().apply {
+                    createdBuckets.forEach { put(it, org.json.JSONObject()) }
+                }.toString()
+
+        @Implementation
+        fun createBucket(bucket: String): String {
+            createdBuckets.add(org.json.JSONObject(bucket).getString("id"))
+            return "Bucket successfully created"
         }
     }
 }

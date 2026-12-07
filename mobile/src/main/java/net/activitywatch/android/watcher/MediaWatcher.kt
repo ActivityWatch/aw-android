@@ -60,9 +60,9 @@ class MediaWatcher : NotificationListenerService() {
         ri?.insertEvent(BUCKET_ID, start, durationSeconds, data)
     }
 
-    // Written on main thread (disconnect) and handlerThread (register/unregister); read on
-    // handlerThread by callbacks and polling so an in-flight poll will not re-post itself after
-    // disconnect() runs on the main thread.
+    // Written on the main thread (disconnect) and the handler thread (register, teardown);
+    // read on the handler thread, so callbacks and polls queued around a disconnect return
+    // early instead of reopening a segment.
     @Volatile private var connected = false
     @Volatile private var listenerAttached = false
     // Handler thread only. Set only when the native library can't be loaded, which retrying
@@ -91,9 +91,8 @@ class MediaWatcher : NotificationListenerService() {
                 if (!connected) return
                 ensureInitialized()
                 pollActiveSessions()
-                if (connected) {
-                    handler?.postDelayed(this, POLL_INTERVAL_MS)
-                }
+                // If disconnect() lands while this runs, the teardown it posts removes this.
+                handler?.postDelayed(this, POLL_INTERVAL_MS)
             }
         }
         pollingRunnable = localRunnable
@@ -107,8 +106,13 @@ class MediaWatcher : NotificationListenerService() {
         if (ri != null || initFailed) return
         try {
             val r = RustInterface(applicationContext)
-            r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)
-            ri = r
+            // Only once the bucket exists: writes to a missing bucket fail, and a set ri
+            // would stop the retries.
+            if (r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)) {
+                ri = r
+            } else {
+                Log.w(TAG, "Media bucket not created yet; will retry")
+            }
         } catch (e: LinkageError) {
             // System.loadLibrary throws UnsatisfiedLinkError (an Error, not Exception).
             initFailed = true
