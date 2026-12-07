@@ -76,13 +76,11 @@ internal fun reconcileClockShiftedSessions(
             continue
         }
         if (idx == matchIdx) {
-            // If the session did not extend past Run 1's cutoff in the shifted clock frame,
-            // keep storedEnd so forward shifts do not inflate an already-closed session.
-            val mergedEnd = if (session.endTime <= cutoffEnd) {
-                storedEnd
-            } else {
-                maxOf(storedEnd, session.endTime)
-            }
+            // Keep both storedStart and mergedEnd in the stored session's pre-shift clock frame
+            // (storedStart + session.durationMs == session.endTime - delta). That avoids
+            // inflating duration on forward shifts and prevents consecutive runs on a still-open
+            // session from adding delta a second time when computing cutoffEnd = storedEnd + delta.
+            val mergedEnd = maxOf(storedEnd, storedStart + session.durationMs)
             if (mergedEnd - storedStart > MIN_SESSION_DURATION) {
                 out.add(
                     session.copy(
