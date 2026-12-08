@@ -25,7 +25,7 @@ class PrivateSyncStorageTest {
         privateDir.deleteRecursively()
         File(context.filesDir, ".private-sync-migration-complete").delete()
         File(context.filesDir, ".private-sync-migration-copy").delete()
-        File(context.filesDir, ".private-sync-migration-approved").writeText("")
+        File(context.filesDir, ".private-sync-migration-approved").delete()
         AWPreferences(context).setSyncDirUri(null)
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
         val shadow = org.robolectric.Shadows.shadowOf(storage)
@@ -66,9 +66,48 @@ class PrivateSyncStorageTest {
             assertTrue(e.message!!.contains("Pause"))
             assertFalse(File(privateDir, "sync.db").exists())
         }
-        File(context.filesDir, ".private-sync-migration-approved").writeText("")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("staging", File(privateDir, "sync.db").readText())
+    }
+
+    @Test
+    fun persistedApprovalDoesNotAuthorizeALaterBackgroundCopy() {
+        external.mkdirs()
+        File(external, "sync.db").writeText("changed after tools resumed")
+        // A marker from an earlier app version or interrupted attempt is not
+        // evidence that external writers are paused for this invocation.
+        File(context.filesDir, ".private-sync-migration-approved").writeText("")
+        try {
+            migratePrivateSyncStorage(context)
+            org.junit.Assert.fail("A later background run needs fresh user confirmation")
+        } catch (_: java.io.IOException) {
+            assertFalse(File(privateDir, "sync.db").exists())
+            assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
+        }
+    }
+
+    @Test
+    fun failedConfirmedAttemptDoesNotAuthorizeAutomaticRetry() {
+        external.mkdirs()
+        privateDir.mkdirs()
+        File(external, "sync.db").writeText("external")
+        File(privateDir, "sync.db").writeText("conflict")
+        try {
+            migratePrivateSyncStorage(context, externalWritersPaused = true)
+            org.junit.Assert.fail("Conflicting copies must fail the confirmed attempt")
+        } catch (_: java.io.IOException) {
+            assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
+        }
+        File(privateDir, "sync.db").delete()
+        try {
+            migratePrivateSyncStorage(context)
+            org.junit.Assert.fail("A failed attempt must not authorize a later background retry")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("Pause"))
+            assertFalse(File(privateDir, "sync.db").exists())
+        }
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
+        assertEquals("external", File(privateDir, "sync.db").readText())
     }
 
     @Test
@@ -84,7 +123,7 @@ class PrivateSyncStorageTest {
         database.parentFile!!.mkdirs()
         database.writeText("staging-data")
         File(database.parentFile, "sync.db-wal").writeText("journal")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("staging-data", File(privateDir, "phone/device-id/sync.db").readText())
         assertEquals("journal", File(privateDir, "phone/device-id/sync.db-wal").readText())
         assertEquals("staging-data", database.readText())
@@ -98,7 +137,7 @@ class PrivateSyncStorageTest {
         privateDir.mkdirs()
         File(external, "same").writeText("identical")
         File(privateDir, "same").writeText("identical")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("identical", File(external, "same").readText())
     }
 
@@ -109,7 +148,7 @@ class PrivateSyncStorageTest {
         File(external, "conflict").writeText("legacy")
         File(privateDir, "conflict").writeText("private")
         try {
-            migratePrivateSyncStorage(context)
+            migratePrivateSyncStorage(context, externalWritersPaused = true)
             org.junit.Assert.fail("Conflicting data must stop migration")
         } catch (_: java.io.IOException) {
             assertEquals("legacy", File(external, "conflict").readText())
@@ -121,7 +160,7 @@ class PrivateSyncStorageTest {
     fun completedMigrationIgnoresRecreatedExternalFiles() {
         external.mkdirs()
         File(external, "sync.db").writeText("original")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         File(privateDir, "sync.db").writeText("new private data")
         external.mkdirs()
         File(external, "sync.db").writeText("downloaded by Syncthing")
@@ -146,7 +185,7 @@ class PrivateSyncStorageTest {
             assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
         }
         AWPreferences(context).setSyncDirUri(null)
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("staging", File(privateDir, "sync.db").readText())
     }
 
@@ -171,7 +210,7 @@ class PrivateSyncStorageTest {
         AWPreferences(context).setSyncDirUri(uri)
         external.mkdirs()
         File(external, "sync.db").writeText("staging")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals(uri, AWPreferences(context).getSyncDirUri())
         assertEquals("staging", File(privateDir, "sync.db").readText())
     }
@@ -181,7 +220,7 @@ class PrivateSyncStorageTest {
         File(context.filesDir, ".private-sync-migration-copy").writeText("interrupted")
         external.mkdirs()
         File(external, "sync.db").writeText("complete data")
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("complete data", File(privateDir, "sync.db").readText())
         assertFalse(File(context.filesDir, ".private-sync-migration-copy").exists())
         assertEquals(listOf("sync.db"), privateDir.listFiles()!!.map { it.name })
@@ -213,7 +252,7 @@ class PrivateSyncStorageTest {
             it.writeUTF(".aw-rename-pending")
             it.writeUTF("phone")
         }
-        migratePrivateSyncStorage(context)
+        migratePrivateSyncStorage(context, externalWritersPaused = true)
         assertEquals("staging", File(privateDir, "phone/device-id/sync.db").readText())
         assertFalse(SanitizedHostnameMigration.caseRenameJournal(external).exists())
         assertFalse(File(privateDir, ".aw-rename-pending").exists())
@@ -226,7 +265,7 @@ class PrivateSyncStorageTest {
         outside.writeText("not-sync-data")
         java.nio.file.Files.createSymbolicLink(File(external, "link").toPath(), outside.toPath())
         try {
-            migratePrivateSyncStorage(context)
+            migratePrivateSyncStorage(context, externalWritersPaused = true)
             org.junit.Assert.fail("Symbolic links must stop migration")
         } catch (_: java.io.IOException) {
             assertTrue(outside.isFile)

@@ -20,6 +20,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.appcompat.widget.SwitchCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
@@ -241,12 +245,19 @@ class SyncSettingsActivity : AppCompatActivity() {
                     .setMessage(PRIVATE_SYNC_MIGRATION_HELP)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Tools are paused") { _, _ ->
-                        try {
-                            java.io.File(filesDir, ".private-sync-migration-approved")
-                                .outputStream().use { it.fd.sync() }
-                            Toast.makeText(this@SyncSettingsActivity, "Ready. Enable sync and keep tools paused until it succeeds.", Toast.LENGTH_LONG).show()
-                        } catch (_: java.io.IOException) {
-                            Toast.makeText(this@SyncSettingsActivity, "Could not prepare migration; please retry.", Toast.LENGTH_LONG).show()
+                        isEnabled = false
+                        lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    migratePrivateSyncStorage(applicationContext, externalWritersPaused = true)
+                                }
+                                visibility = android.view.View.GONE
+                                Toast.makeText(this@SyncSettingsActivity, "Private storage ready. Keep tools paused until the first sync succeeds.", Toast.LENGTH_LONG).show()
+                            } catch (e: java.io.IOException) {
+                                Toast.makeText(this@SyncSettingsActivity, "Migration failed: ${e.message}. Pause tools and retry Prepare Private Storage.", Toast.LENGTH_LONG).show()
+                            } finally {
+                                isEnabled = true
+                            }
                         }
                     }.show()
             }

@@ -25,7 +25,7 @@ internal fun preferredSyncDirectory(context: Context): File = File(
  * another app can replace a source between comparison and deletion, so automatic
  * cleanup cannot be safe. Conflicts stop migration rather than lose either copy.
  */
-internal fun migratePrivateSyncStorage(context: Context) {
+internal fun migratePrivateSyncStorage(context: Context, externalWritersPaused: Boolean = false) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
     synchronized(privateSyncMigrationLock) {
         if (legacySyncMirrorNeedsReselection(context, AWPreferences(context).getSyncDirUri())) {
@@ -38,7 +38,9 @@ internal fun migratePrivateSyncStorage(context: Context) {
         val external = context.getExternalFilesDir(null)
             ?: throw IOException("Legacy sync storage is unavailable; retry when external storage is mounted")
         val source = File(external, "sync")
-        if (source.exists() && !File(context.filesDir, ".private-sync-migration-approved").isFile) {
+        // Confirmation belongs to this copy attempt, never to a later service
+        // start or retry. A persisted approval cannot prove writers are paused.
+        if (source.exists() && !externalWritersPaused) {
             throw IOException(PRIVATE_SYNC_MIGRATION_HELP)
         }
         // Its journal lives beside sync/, not inside it. Resolve the old rename
