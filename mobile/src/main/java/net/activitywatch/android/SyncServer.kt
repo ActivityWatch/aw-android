@@ -56,6 +56,7 @@ internal fun ensureSyncServer(context: Context) {
 
 /** Called under the same lock on both foreground and worker startup paths. */
 internal fun migrateSyncFoldersBeforeServer(context: Context) {
+    migratePrivateSyncStorage(context)
     val syncDir = existingAwSyncDirectory(context) ?: return
     val deviceId = File(context.filesDir, "device_id")
         .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }

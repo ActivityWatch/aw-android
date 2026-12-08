@@ -212,6 +212,7 @@ class SyncInterface(context: Context) {
             // Only record completion when every planned action applied. A failed
             // rename or deletion leaves the flag unset so the next sync re-runs
             // the migration instead of skipping it with the fork still in place.
+            migratePrivateSyncStorage(appContext)
             val result = migrateLegacySyncFolders()
             if (result.failed == 0) {
                 legacyFoldersMigrated = true
@@ -250,7 +251,7 @@ class SyncInterface(context: Context) {
     }
 
     private fun resolveSyncDirectory(context: Context): File {
-        val preferredDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "sync")
+        val preferredDir = preferredSyncDirectory(context)
         if (preferredDir.exists() || preferredDir.mkdirs()) {
             return preferredDir
         }
@@ -870,7 +871,7 @@ internal fun saveSafMirrorManifest(file: File, treeUri: String, stamps: Map<Stri
 }
 
 internal fun existingAwSyncDirectory(context: Context): File? {
-    val preferred = File(context.getExternalFilesDir(null) ?: context.filesDir, "sync")
+    val preferred = preferredSyncDirectory(context)
     if (preferred.isDirectory) return preferred
     val fallback = File(context.filesDir, "sync")
     return fallback.takeIf { it.isDirectory }
