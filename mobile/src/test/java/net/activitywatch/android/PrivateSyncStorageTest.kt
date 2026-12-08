@@ -23,6 +23,18 @@ class PrivateSyncStorageTest {
     fun cleanDirectories() {
         external.deleteRecursively()
         privateDir.deleteRecursively()
+        File(context.filesDir, ".private-sync-migration-complete").delete()
+        File(context.filesDir, ".private-sync-migration-copy").delete()
+        AWPreferences(context).setSyncDirUri(null)
+        val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(storage)
+        shadow.resetStorageVolumeList()
+        shadow.addStorageVolume(
+            org.robolectric.shadows.StorageVolumeBuilder(
+                "primary", context.getExternalFilesDir(null)!!, "Primary storage",
+                android.os.Process.myUserHandle(), android.os.Environment.MEDIA_MOUNTED,
+            ).setIsPrimary(true).build(),
+        )
     }
 
     @Test
@@ -46,14 +58,19 @@ class PrivateSyncStorageTest {
     }
 
     @Test
-    fun retryAcceptsIdenticalCopiesButNeverOverwritesDifferentData() {
+    fun retryAcceptsIdenticalCopies() {
         external.mkdirs()
         privateDir.mkdirs()
         File(external, "same").writeText("identical")
         File(privateDir, "same").writeText("identical")
         migratePrivateSyncStorage(context)
         assertFalse(external.exists())
+    }
+
+    @Test
+    fun initialConflictsNeverOverwriteEitherCopy() {
         external.mkdirs()
+        privateDir.mkdirs()
         File(external, "conflict").writeText("legacy")
         File(privateDir, "conflict").writeText("private")
         try {
@@ -62,6 +79,92 @@ class PrivateSyncStorageTest {
         } catch (_: java.io.IOException) {
             assertEquals("legacy", File(external, "conflict").readText())
             assertEquals("private", File(privateDir, "conflict").readText())
+        }
+    }
+
+    @Test
+    fun completedMigrationIgnoresRecreatedExternalFiles() {
+        external.mkdirs()
+        File(external, "sync.db").writeText("original")
+        migratePrivateSyncStorage(context)
+        File(privateDir, "sync.db").writeText("new private data")
+        external.mkdirs()
+        File(external, "sync.db").writeText("downloaded by Syncthing")
+        migratePrivateSyncStorage(context)
+        assertEquals("new private data", File(privateDir, "sync.db").readText())
+        assertEquals("downloaded by Syncthing", File(external, "sync.db").readText())
+    }
+
+    @Test
+    fun savedLegacyMirrorIsPreservedWithActionableError() {
+        external.mkdirs()
+        File(external, "sync.db").writeText("staging")
+        val uri = "content://com.android.externalstorage.documents/tree/primary%3AAndroid%2Fdata%2F${context.packageName}%2Ffiles%2Fsync"
+        AWPreferences(context).setSyncDirUri(uri)
+        try {
+            migratePrivateSyncStorage(context)
+            org.junit.Assert.fail("Must ask for a different mirror before deleting it")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("Choose Directory"))
+            assertEquals(uri, AWPreferences(context).getSyncDirUri())
+            assertEquals("staging", File(external, "sync.db").readText())
+            assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
+        }
+        AWPreferences(context).setSyncDirUri(null)
+        migratePrivateSyncStorage(context)
+        assertEquals("staging", File(privateDir, "sync.db").readText())
+    }
+
+    @Test
+    fun legacyMirrorOverlapUsesVolumeAndPathBoundaries() {
+        fun tree(id: String) = "content://com.android.externalstorage.documents/tree/${android.net.Uri.encode(id)}"
+        val legacy = "Android/data/${context.packageName}/files/sync"
+        assertTrue(legacySyncMirrorNeedsReselection(context, tree("primary:$legacy")))
+        assertTrue(legacySyncMirrorNeedsReselection(context, tree("primary:$legacy/phone")))
+        assertTrue(legacySyncMirrorNeedsReselection(context, tree("primary:${legacy.uppercase()}")))
+        assertTrue(legacySyncMirrorNeedsReselection(context, tree("primary:Android/data")))
+        assertTrue(legacySyncMirrorNeedsReselection(context, tree("primary:")))
+        assertFalse(legacySyncMirrorNeedsReselection(context, tree("primary:${legacy}-shared")))
+        assertFalse(legacySyncMirrorNeedsReselection(context, tree("primary:Documents/aw-sync")))
+        assertFalse(legacySyncMirrorNeedsReselection(context, tree("1234-5678:$legacy")))
+        assertFalse(legacySyncMirrorNeedsReselection(context, null))
+    }
+
+    @Test
+    fun unrelatedSavedMirrorRemainsConfiguredAfterMigration() {
+        val uri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2Faw-sync"
+        AWPreferences(context).setSyncDirUri(uri)
+        external.mkdirs()
+        File(external, "sync.db").writeText("staging")
+        migratePrivateSyncStorage(context)
+        assertEquals(uri, AWPreferences(context).getSyncDirUri())
+        assertEquals("staging", File(privateDir, "sync.db").readText())
+    }
+
+    @Test
+    fun interruptedCopyIsReusedOutsideTheMirroredTree() {
+        File(context.filesDir, ".private-sync-migration-copy").writeText("interrupted")
+        external.mkdirs()
+        File(external, "sync.db").writeText("complete data")
+        migratePrivateSyncStorage(context)
+        assertEquals("complete data", File(privateDir, "sync.db").readText())
+        assertFalse(File(context.filesDir, ".private-sync-migration-copy").exists())
+        assertEquals(listOf("sync.db"), privateDir.listFiles()!!.map { it.name })
+    }
+
+    @Test
+    fun serverStartupToleratesMigrationFailureWithoutMarkingItComplete() {
+        external.mkdirs()
+        privateDir.mkdirs()
+        File(external, "conflict").writeText("legacy")
+        File(privateDir, "conflict").writeText("private")
+        migrateSyncFoldersBeforeServer(context)
+        assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
+        try {
+            migratePrivateSyncStorage(context)
+            org.junit.Assert.fail("Sync itself must still fail before native IO")
+        } catch (_: java.io.IOException) {
+            assertEquals("legacy", File(external, "conflict").readText())
         }
     }
 

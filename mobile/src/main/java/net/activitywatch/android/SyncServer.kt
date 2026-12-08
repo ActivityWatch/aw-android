@@ -56,7 +56,14 @@ internal fun ensureSyncServer(context: Context) {
 
 /** Called under the same lock on both foreground and worker startup paths. */
 internal fun migrateSyncFoldersBeforeServer(context: Context) {
-    migratePrivateSyncStorage(context)
+    try {
+        migratePrivateSyncStorage(context)
+    } catch (e: java.io.IOException) {
+        // Both foreground and cold worker starts must keep ordinary tracking
+        // available. Sync retries strictly before native staging IO.
+        Log.w("SyncInterface", "Sync storage migration deferred; sync will retry", e)
+        return
+    }
     val syncDir = existingAwSyncDirectory(context) ?: return
     val deviceId = File(context.filesDir, "device_id")
         .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }

@@ -161,6 +161,11 @@ class SyncSettingsActivity : AppCompatActivity() {
                     return@registerForActivityResult
                 }
 
+                if (legacySyncMirrorNeedsReselection(this, uri.toString())) {
+                    Toast.makeText(this, LEGACY_SYNC_MIRROR_HELP, Toast.LENGTH_LONG).show()
+                    return@registerForActivityResult
+                }
+
                 // Take the NEW grant BEFORE releasing the old one. If takePersistableUriPermission
                 // fails, we abort early so the previously-working grant remains intact.
                 try {
@@ -303,7 +308,9 @@ class SyncSettingsActivity : AppCompatActivity() {
 
     private fun updateSyncDirStatus() {
         val uriStr = prefs.getSyncDirUri()
-        tvSyncDirStatus.text = if (uriStr != null) {
+        tvSyncDirStatus.text = if (legacySyncMirrorNeedsReselection(this, uriStr)) {
+            LEGACY_SYNC_MIRROR_HELP
+        } else if (uriStr != null) {
             val displayName = resolveDisplayName(Uri.parse(uriStr)) ?: uriStr
             "Directory: $displayName"
         } else {
