@@ -231,6 +231,27 @@ class SyncSettingsActivity : AppCompatActivity() {
             updateNextSyncStatus()
         }
 
+        findViewById<Button>(R.id.btn_prepare_private_sync).apply {
+            visibility = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
+                !java.io.File(filesDir, ".private-sync-migration-complete").isFile
+            ) android.view.View.VISIBLE else android.view.View.GONE
+            setOnClickListener {
+                androidx.appcompat.app.AlertDialog.Builder(this@SyncSettingsActivity)
+                    .setTitle("Prepare private sync storage")
+                    .setMessage(PRIVATE_SYNC_MIGRATION_HELP)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Tools are paused") { _, _ ->
+                        try {
+                            java.io.File(filesDir, ".private-sync-migration-approved")
+                                .outputStream().use { it.fd.sync() }
+                            Toast.makeText(this@SyncSettingsActivity, "Ready. Enable sync and keep tools paused until it succeeds.", Toast.LENGTH_LONG).show()
+                        } catch (_: java.io.IOException) {
+                            Toast.makeText(this@SyncSettingsActivity, "Could not prepare migration; please retry.", Toast.LENGTH_LONG).show()
+                        }
+                    }.show()
+            }
+        }
+
         btnChooseDir.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 // Suggest a sensible starting location (Downloads if available)

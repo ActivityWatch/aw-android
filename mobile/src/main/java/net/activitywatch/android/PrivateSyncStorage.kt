@@ -27,7 +27,6 @@ internal fun preferredSyncDirectory(context: Context): File = File(
  */
 internal fun migratePrivateSyncStorage(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
-    val external = context.getExternalFilesDir(null) ?: return
     synchronized(privateSyncMigrationLock) {
         if (legacySyncMirrorNeedsReselection(context, AWPreferences(context).getSyncDirUri())) {
             throw IOException(LEGACY_SYNC_MIRROR_HELP)
@@ -36,7 +35,12 @@ internal fun migratePrivateSyncStorage(context: Context) {
         // External sync tools may recreate the old tree. Once relocated, private
         // staging is authoritative; never re-import or delete the recreated data.
         if (complete.isFile) return
+        val external = context.getExternalFilesDir(null)
+            ?: throw IOException("Legacy sync storage is unavailable; retry when external storage is mounted")
         val source = File(external, "sync")
+        if (source.exists() && !File(context.filesDir, ".private-sync-migration-approved").isFile) {
+            throw IOException(PRIVATE_SYNC_MIGRATION_HELP)
+        }
         // Its journal lives beside sync/, not inside it. Resolve the old rename
         // before moving the tree so a stranded temporary never loses its identity.
         if (Files.isSymbolicLink(source.toPath()) ||
@@ -47,6 +51,10 @@ internal fun migratePrivateSyncStorage(context: Context) {
         complete.outputStream().use { it.fd.sync() }
     }
 }
+
+internal const val PRIVATE_SYNC_MIGRATION_HELP =
+    "Pause Syncthing and any other tool using the old Android/data sync folder. " +
+        "In Sync Settings, tap Prepare Private Storage, then keep those tools paused until sync succeeds."
 
 internal const val LEGACY_SYNC_MIRROR_HELP =
     "In Sync Settings, tap Choose Directory and select a shared folder outside Android/data, " +

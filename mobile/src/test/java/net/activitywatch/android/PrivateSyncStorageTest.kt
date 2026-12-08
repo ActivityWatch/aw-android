@@ -25,6 +25,7 @@ class PrivateSyncStorageTest {
         privateDir.deleteRecursively()
         File(context.filesDir, ".private-sync-migration-complete").delete()
         File(context.filesDir, ".private-sync-migration-copy").delete()
+        File(context.filesDir, ".private-sync-migration-approved").writeText("")
         AWPreferences(context).setSyncDirUri(null)
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
         val shadow = org.robolectric.Shadows.shadowOf(storage)
@@ -35,6 +36,39 @@ class PrivateSyncStorageTest {
                 android.os.Process.myUserHandle(), android.os.Environment.MEDIA_MOUNTED,
             ).setIsPrimary(true).build(),
         )
+    }
+
+    @Test
+    fun unavailableExternalStorageMustNotPermitNativeSyncBeforeMigration() {
+        val unavailable = object : android.content.ContextWrapper(context) {
+            override fun getExternalFilesDir(type: String?): File? = null
+        }
+        try {
+            migratePrivateSyncStorage(unavailable)
+            org.junit.Assert.fail("Cannot start a private staging fork before inspecting legacy data")
+        } catch (_: java.io.IOException) {
+            assertFalse(File(context.filesDir, ".private-sync-migration-complete").exists())
+        }
+        migratePrivateSyncStorage(context)
+        // A completed installation no longer depends on the legacy volume.
+        migratePrivateSyncStorage(unavailable)
+    }
+
+    @Test
+    fun existingTreeRequiresUserToPauseExternalWritersBeforeCopying() {
+        external.mkdirs()
+        File(external, "sync.db").writeText("staging")
+        File(context.filesDir, ".private-sync-migration-approved").delete()
+        try {
+            migratePrivateSyncStorage(context)
+            org.junit.Assert.fail("Must not snapshot databases while external writers may be active")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("Pause"))
+            assertFalse(File(privateDir, "sync.db").exists())
+        }
+        File(context.filesDir, ".private-sync-migration-approved").writeText("")
+        migratePrivateSyncStorage(context)
+        assertEquals("staging", File(privateDir, "sync.db").readText())
     }
 
     @Test
