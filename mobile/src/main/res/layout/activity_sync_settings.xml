@@ -77,7 +77,7 @@
             android:layout_height="wrap_content"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorSecondary"
-            android:text="ActivityWatch can sync data between devices. Choose a directory accessible to your sync tool (e.g. Syncthing, Dropbox) — the Downloads folder is a common choice.\n\nOn Android 8–9, existing sync data is moved into private app storage. Select a directory here for ActivityWatch to mirror it to your sync tool; do not use the old Android/data sync path.\n\nSync is off by default. Enable it only after selecting a directory." />
+            android:text="ActivityWatch can sync data between devices. Choose a directory accessible to your sync tool (e.g. Syncthing, Dropbox) — the Downloads folder is a common choice.\n\nOn Android 8–9, existing sync data is copied into private app storage. Select a directory here for ActivityWatch to mirror it to your sync tool; stop syncing the old Android/data sync path. After verifying sync works with the new folder, remove the old external copy manually: it may contain historical activity data and is no longer updated.\n\nSync is off by default. Enable it only after selecting a directory." />
 
     </LinearLayout>
 </ScrollView>

@@ -12,7 +12,8 @@ import java.nio.file.StandardCopyOption
 
 /** Scoped storage protects the external app directory only on Android 10+. */
 internal fun preferredSyncDirectory(context: Context): File = File(
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) context.filesDir
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+        File(context.filesDir, ".private-sync-migration-complete").isFile) context.filesDir
     else context.getExternalFilesDir(null) ?: context.filesDir,
     "sync",
 )
@@ -20,8 +21,9 @@ internal fun preferredSyncDirectory(context: Context): File = File(
 /**
  * Run off the main thread, before native sync opens any staging database. Never fall
  * back to external storage on Android 8–9, even when migration fails. A partial copy
- * is retryable: each file is published atomically, and its source is removed only
- * after publication. Conflicting files stop migration rather than lose either copy.
+ * is retryable: each file is published atomically. Legacy sources are preserved:
+ * another app can replace a source between comparison and deletion, so automatic
+ * cleanup cannot be safe. Conflicts stop migration rather than lose either copy.
  */
 internal fun migratePrivateSyncStorage(context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
@@ -116,13 +118,12 @@ private fun migrateSyncStorageEntries(source: File, destination: File, temporary
                     temporary.delete()
                 }
             }
-            if (!child.delete()) throw IOException("Cannot remove migrated legacy sync file")
+            // Do not delete: external writers do not participate in our lock.
         } else {
             throw IOException("Unsupported legacy sync entry")
         }
     }
-    // Nonrecursive rmdir: a concurrent writer must not have its new file deleted.
-    if (!source.delete()) throw IOException("Cannot remove migrated legacy sync directory")
+    // Leave the entire external tree for explicit cleanup after verifying sync.
 }
 
 private fun sameSyncFile(first: File, second: File): Boolean {

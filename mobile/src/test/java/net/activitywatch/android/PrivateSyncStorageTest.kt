@@ -45,7 +45,7 @@ class PrivateSyncStorageTest {
     }
 
     @Test
-    fun migrationPreservesDeviceTreeAndRemovesExternalCopy() {
+    fun migrationPreservesDeviceTreeAndLeavesExternalCopyForManualCleanup() {
         val database = File(external, "phone/device-id/sync.db")
         database.parentFile!!.mkdirs()
         database.writeText("staging-data")
@@ -53,7 +53,8 @@ class PrivateSyncStorageTest {
         migratePrivateSyncStorage(context)
         assertEquals("staging-data", File(privateDir, "phone/device-id/sync.db").readText())
         assertEquals("journal", File(privateDir, "phone/device-id/sync.db-wal").readText())
-        assertFalse(external.exists())
+        assertEquals("staging-data", database.readText())
+        assertEquals("journal", File(database.parentFile, "sync.db-wal").readText())
         migratePrivateSyncStorage(context)
     }
 
@@ -64,7 +65,7 @@ class PrivateSyncStorageTest {
         File(external, "same").writeText("identical")
         File(privateDir, "same").writeText("identical")
         migratePrivateSyncStorage(context)
-        assertFalse(external.exists())
+        assertEquals("identical", File(external, "same").readText())
     }
 
     @Test
@@ -205,6 +206,17 @@ class PrivateSyncStorageTest {
         external.mkdirs()
         assertEquals(privateDir, preferredSyncDirectory(context))
         assertEquals(null, existingAwSyncDirectory(context))
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun android10KeepsPrivateStorageAfterAnAndroid9Migration() {
+        external.mkdirs()
+        privateDir.mkdirs()
+        File(privateDir, "sync.db").writeText("authoritative")
+        File(context.filesDir, ".private-sync-migration-complete").writeText("")
+        assertEquals(privateDir, preferredSyncDirectory(context))
+        assertEquals(privateDir, existingAwSyncDirectory(context))
     }
 
     @Test
