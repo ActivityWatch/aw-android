@@ -143,4 +143,43 @@ class ForegroundSessionsTest {
         )
         assertEquals(listOf(Triple("chat", 0L, 60_000L)), sessions)
     }
+
+    @Test
+    fun deviceStartupDiscardsUnclosedPreCrashSessionInsteadOfCreditingOfflineTime() {
+        // After a crash/battery drain, Android back-dates DEVICE_SHUTDOWN to its last save
+        // (before openStart) or omits it on API 26-28. The overnight gap before DEVICE_STARTUP
+        // must not be credited to the app that was open before the crash.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "reader"),
+                event(UsageEvents.Event.DEVICE_STARTUP, 8 * hour),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 8 * hour + 5_000L, "launcher"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 8 * hour + 65_000L, "launcher"),
+            ),
+            openSessionEnd = 8 * hour + 120_000L,
+            storedSessionStart = 0L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("launcher", 8 * hour + 5_000L, 8 * hour + 65_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun orderlyShutdownBeforeStartupKeepsPreShutdownSession() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "reader"),
+            event(UsageEvents.Event.DEVICE_SHUTDOWN, 10 * 60_000L),
+            event(UsageEvents.Event.DEVICE_STARTUP, 8 * hour),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 8 * hour + 5_000L, "launcher"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 8 * hour + 65_000L, "launcher"),
+        )
+        assertEquals(
+            listOf(
+                Triple("reader", 0L, 10 * 60_000L),
+                Triple("launcher", 8 * hour + 5_000L, 8 * hour + 65_000L),
+            ),
+            sessions,
+        )
+    }
 }
