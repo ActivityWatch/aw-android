@@ -167,4 +167,94 @@ class BrowserSessionTrackerTest {
         assertEquals(1.9, session.durationSeconds, 1e-9)
         assertEquals(0.8, session.copy(duration = Duration.ofMillis(800)).durationSeconds, 1e-9)
     }
+
+    @Test
+    fun `checkpoint writes the time already spent on an open visit`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        tracker.handleUrl("example.com", "chrome")
+        tracker.handleWindowTitle("Example Domain")
+        clock.advanceSeconds(600)
+
+        val segment = checkNotNull(tracker.checkpoint())
+
+        assertEquals("example.com", segment.url)
+        assertEquals("chrome", segment.browser)
+        assertEquals("Example Domain", segment.title)
+        assertEquals(Instant.ofEpochSecond(1000), segment.start)
+        assertEquals(600L, segment.duration.seconds)
+        // The visit stays open.
+        assertEquals("chrome", tracker.currentBrowser)
+    }
+
+    @Test
+    fun `segments after a checkpoint cover the visit exactly once`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        tracker.handleUrl("example.com", "chrome")
+        clock.advanceSeconds(600)
+        val first = checkNotNull(tracker.checkpoint())
+        clock.advanceSeconds(90)
+
+        val rest = checkNotNull(tracker.handleUrl("example.org", "chrome"))
+
+        assertEquals(first.start.plus(first.duration), rest.start)
+        assertEquals(90L, rest.duration.seconds)
+        assertEquals("example.com", rest.url)
+    }
+
+    @Test
+    fun `checkpoint before the segment length writes nothing`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        tracker.handleUrl("example.com", "chrome")
+        clock.advanceSeconds(BROWSER_SEGMENT_MAX_LENGTH.seconds - 1)
+
+        assertNull(tracker.checkpoint())
+
+        clock.advanceSeconds(1)
+        val segment = checkNotNull(tracker.checkpoint())
+        assertEquals(BROWSER_SEGMENT_MAX_LENGTH, segment.duration)
+    }
+
+    @Test
+    fun `title that arrives after a checkpoint is only on later segments`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        tracker.handleUrl("example.com", "chrome")
+        clock.advanceSeconds(600)
+        assertEquals("", checkNotNull(tracker.checkpoint()).title)
+
+        tracker.handleWindowTitle("Example Domain")
+        clock.advanceSeconds(600)
+
+        assertEquals("Example Domain", checkNotNull(tracker.checkpoint()).title)
+    }
+
+    @Test
+    fun `checkpoint without an open visit writes nothing`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        clock.advanceSeconds(600)
+        assertNull(tracker.checkpoint())
+
+        tracker.handleUrl("example.com", "chrome")
+        tracker.handleUrl(null, null)
+        clock.advanceSeconds(600)
+        assertNull(tracker.checkpoint())
+    }
+
+    @Test
+    fun `checkpoint resumes one segment after a backward clock step`() {
+        val clock = FakeClock(Instant.ofEpochSecond(1000))
+        val tracker = BrowserSessionTracker(clock::now)
+        tracker.handleUrl("example.com", "chrome")
+        clock.rewindSeconds(3600)
+
+        assertNull(tracker.checkpoint())
+        // Checkpointing resumes one segment after the step, not after the step plus a segment.
+        clock.advanceSeconds(BROWSER_SEGMENT_MAX_LENGTH.seconds)
+        val segment = checkNotNull(tracker.checkpoint())
+        assertEquals(BROWSER_SEGMENT_MAX_LENGTH, segment.duration)
+    }
 }
