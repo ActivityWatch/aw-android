@@ -20,6 +20,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.appcompat.widget.SwitchCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
@@ -161,6 +165,11 @@ class SyncSettingsActivity : AppCompatActivity() {
                     return@registerForActivityResult
                 }
 
+                if (legacySyncMirrorNeedsReselection(this, uri.toString())) {
+                    Toast.makeText(this, LEGACY_SYNC_MIRROR_HELP, Toast.LENGTH_LONG).show()
+                    return@registerForActivityResult
+                }
+
                 // Take the NEW grant BEFORE releasing the old one. If takePersistableUriPermission
                 // fails, we abort early so the previously-working grant remains intact.
                 try {
@@ -224,6 +233,34 @@ class SyncSettingsActivity : AppCompatActivity() {
                 putExtra(BackgroundService.EXTRA_START_ORIGIN, BackgroundService.START_ORIGIN_SETTINGS)
             })
             updateNextSyncStatus()
+        }
+
+        findViewById<Button>(R.id.btn_prepare_private_sync).apply {
+            visibility = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
+                !java.io.File(filesDir, ".private-sync-migration-complete").isFile
+            ) android.view.View.VISIBLE else android.view.View.GONE
+            setOnClickListener {
+                androidx.appcompat.app.AlertDialog.Builder(this@SyncSettingsActivity)
+                    .setTitle("Prepare private sync storage")
+                    .setMessage(PRIVATE_SYNC_MIGRATION_HELP)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Tools are paused") { _, _ ->
+                        isEnabled = false
+                        lifecycleScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    migratePrivateSyncStorage(applicationContext, externalWritersPaused = true)
+                                }
+                                visibility = android.view.View.GONE
+                                Toast.makeText(this@SyncSettingsActivity, "Private storage ready. Keep tools paused until the first sync succeeds.", Toast.LENGTH_LONG).show()
+                            } catch (e: java.io.IOException) {
+                                Toast.makeText(this@SyncSettingsActivity, "Migration failed: ${e.message}. Pause tools and retry Prepare Private Storage.", Toast.LENGTH_LONG).show()
+                            } finally {
+                                isEnabled = true
+                            }
+                        }
+                    }.show()
+            }
         }
 
         btnChooseDir.setOnClickListener {
@@ -303,7 +340,9 @@ class SyncSettingsActivity : AppCompatActivity() {
 
     private fun updateSyncDirStatus() {
         val uriStr = prefs.getSyncDirUri()
-        tvSyncDirStatus.text = if (uriStr != null) {
+        tvSyncDirStatus.text = if (legacySyncMirrorNeedsReselection(this, uriStr)) {
+            LEGACY_SYNC_MIRROR_HELP
+        } else if (uriStr != null) {
             val displayName = resolveDisplayName(Uri.parse(uriStr)) ?: uriStr
             "Directory: $displayName"
         } else {
