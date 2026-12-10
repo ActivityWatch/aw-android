@@ -32,16 +32,20 @@ private fun extractTextByViewId(
     source ?: return null
     val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
     try {
-        val node = nodes.firstOrNull()?.takeUnless { ignoreFocused && it.isFocused }
-        return processExtractedText(node?.text?.toString())
+        val node = nodes.firstOrNull()
+        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
     } finally {
         nodes.forEach { it.recycle() }
         source.recycle()
     }
 }
 
-private fun extractTextByViewId(event: AccessibilityEvent, viewId: String): String? =
-    extractTextByViewId(event.source, viewId)
+private fun extractTextByViewId(
+    event: AccessibilityEvent,
+    viewId: String,
+    ignoreFocused: Boolean = false,
+): String? =
+    extractTextByViewId(event.source, viewId, ignoreFocused)
 
 class WebWatcher : AccessibilityService() {
 
@@ -106,8 +110,11 @@ class WebWatcher : AccessibilityService() {
         },
     )
 
+    // ignoreFocused: Chrome's NTP omnibox / focused url_bar holds typed text and
+    // the "Search or type URL" placeholder. Recording those as visits leaked
+    // keystrokes (aw-android#409). Same skip Brave already uses.
     private fun extractChromiumUrl(packageName: String, event: AccessibilityEvent): String? =
-        extractTextByViewId(event, "$packageName:id/url_bar")
+        extractTextByViewId(event, "$packageName:id/url_bar", ignoreFocused = true)
 
     private fun extractGeckoUrl(packageName: String, event: AccessibilityEvent): String? =
         // Compose toolbar (current)
@@ -233,8 +240,7 @@ class WebWatcher : AccessibilityService() {
         }
         // A backed-off package is handled like any non-browser app, which also skips the
         // WebView walk below.
-        val isKnownBrowser = packageName != null && (packageName in KNOWN_BROWSER_PACKAGES ||
-            detectedBrowsers[packageName]?.let { probeMemory.isActive(packageName, it, System.currentTimeMillis()) } == true)
+        val isKnownBrowser = isTrackedBrowser(packageName)
 
         val windowChanged = windowChanged(event.windowId)
         lastWindowId = event.windowId
@@ -316,6 +322,9 @@ class WebWatcher : AccessibilityService() {
         mainHandler.postAtTime(followUp, dueAt)
     }
 
+    private fun isTrackedBrowser(pkg: String?): Boolean = pkg != null && (pkg in KNOWN_BROWSER_PACKAGES ||
+        detectedBrowsers[pkg]?.let { probeMemory.isActive(pkg, it, System.currentTimeMillis()) } == true)
+
     private fun windowChanged(windowId: Int): Boolean = windowId != lastWindowId
 
     // Events from the keyboard, a popup or another overlay come from a different window
@@ -325,7 +334,7 @@ class WebWatcher : AccessibilityService() {
     private fun browserIsActiveWindow(): Boolean {
         val root = rootInActiveWindow ?: return false
         try {
-            return root.packageName?.toString() in KNOWN_BROWSER_PACKAGES
+            return isTrackedBrowser(root.packageName?.toString())
         } finally {
             root.recycle()
         }

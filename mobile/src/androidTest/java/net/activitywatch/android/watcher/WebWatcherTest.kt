@@ -69,15 +69,9 @@ class WebWatcherTest {
 
         browsers.forEach { browser ->
             openUris(uris = testWebPages.map { it.url }, browser = browser)
-            val focusedText = if (browser == "com.brave.browser") typeInFocusedBraveBar() else null
-            // Only a visit from this run counts: a stored one from an earlier run would end the wait early.
-            val afterFocusStart = focusedText?.let {
-                Instant.now().also { openUris(uris = listOf(afterFocusPage.url), browser = browser) }
-            }
             openHome() // to commit last event
 
-            val matchers = testWebPages.map { it.toMatcher(browser) } +
-                listOfNotNull(afterFocusStart?.let { afterFocusPage.toMatcher(browser, notBefore = it) })
+            val matchers = testWebPages.map { it.toMatcher(browser) }
 
             await("expected events for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
                 val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
@@ -85,16 +79,60 @@ class WebWatcherTest {
 
                 matchers.all { matcher -> events.any { matcher.matches(it) } }
             }
-            if (focusedText != null) {
-                val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
-                assertFalse(events.any { it.getJSONObject("data").optString("url") == focusedText })
-            }
         }
     }
 
-    private fun typeInFocusedBraveBar(): String {
+    @Test
+    fun skipsFocusedAddressBars() {
+        val ri = RustInterface(context)
+
+        Intent(applicationContext, WebWatcher::class.java)
+            .also { serviceTestRule.bindService(it) }
+            .also { enableAccessibilityService(serviceName = it.component!!.flattenToString()) }
+
+        val browsers = getAvailableBrowsers().filter {
+            it in setOf("com.brave.browser", "com.android.chrome", "app.vanadium.browser")
+        }
+        Assume.assumeTrue("No browser with focused-bar filtering installed", browsers.isNotEmpty())
+
+        browsers.forEach { browser ->
+            // Prove async datastore initialization completed before testing the absence of an event.
+            val baselineStart = Instant.now()
+            openUris(uris = listOf(testWebPages.first().url), browser = browser)
+            openHome()
+            val baselineMatcher = WebWatcherEventMatcher(
+                expectedUrl = testWebPages.first().url.removePrefix("https://"),
+                expectedTitle = null,
+                expectedBrowser = browser,
+                notBefore = baselineStart,
+            )
+            await("baseline visit for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
+                ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects().any { baselineMatcher.matches(it) }
+            }
+            val focusedText = typeInFocusedUrlBar(browser)
+            // A fresh later visit proves the writer drained, not an event from an earlier run.
+            val afterFocusStart = Instant.now()
+            openUris(uris = listOf(afterFocusPage.url), browser = browser)
+            openHome()
+            val matcher = WebWatcherEventMatcher(
+                expectedUrl = afterFocusPage.url.removePrefix("https://"),
+                expectedTitle = null,
+                expectedBrowser = browser,
+                notBefore = afterFocusStart,
+            )
+            await("post-focus visit for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
+                ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects().any { matcher.matches(it) }
+            }
+            val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
+            assertFalse("Focused text recorded for $browser", events.any {
+                it.getJSONObject("data").optString("url") == focusedText
+            })
+        }
+    }
+
+    private fun typeInFocusedUrlBar(browser: String): String {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(testWebPages.first().url))
-            .setPackage("com.brave.browser").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .setPackage(browser).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
 
         val configurator = Configurator.getInstance()
@@ -102,11 +140,13 @@ class WebWatcherTest {
         configurator.uiAutomationFlags = FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
         return try {
             val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-            checkNotNull(device.wait(Until.findObject(By.res("com.brave.browser:id/url_bar")), 5_000)).click()
-            val bar = device.wait(Until.findObject(By.res("com.brave.browser:id/url_bar").focused(true)), 5_000)
+            checkNotNull(device.wait(Until.findObject(By.res("$browser:id/url_bar")), 5_000)).click()
+            val bar = device.wait(Until.findObject(By.res("$browser:id/url_bar").focused(true)), 5_000)
             val text = "focus-${System.currentTimeMillis()}.invalid"
             checkNotNull(bar).text = text
             device.waitForIdle()
+            // Give the accessibility service time to consume the text-change event before navigating.
+            android.os.SystemClock.sleep(PAGE_VISIT_TIME_MILLIS)
             text
         } finally {
             configurator.uiAutomationFlags = previousFlags

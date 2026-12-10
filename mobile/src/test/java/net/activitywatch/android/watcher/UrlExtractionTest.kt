@@ -58,6 +58,22 @@ class UrlExtractionTest {
     }
 
     @Test
+    fun `takeUrlBarText skips focused text when ignoreFocused is true`() {
+        assertNull(takeUrlBarText("focus-typed.invalid", isFocused = true, ignoreFocused = true))
+        assertNull(takeUrlBarText("Search or type URL", isFocused = true, ignoreFocused = true))
+    }
+
+    @Test
+    fun `takeUrlBarText keeps unfocused text even when ignoreFocused is true`() {
+        assertEquals("example.com", takeUrlBarText("example.com", isFocused = false, ignoreFocused = true))
+    }
+
+    @Test
+    fun `takeUrlBarText keeps focused text when ignoreFocused is false`() {
+        assertEquals("focus-typed.invalid", takeUrlBarText("focus-typed.invalid", isFocused = true, ignoreFocused = false))
+    }
+
+    @Test
     fun `stripProtocol removes http and https prefixes only`() {
         assertEquals("example.com", stripProtocol("http://example.com"))
         assertEquals("example.com", stripProtocol("https://example.com"))
