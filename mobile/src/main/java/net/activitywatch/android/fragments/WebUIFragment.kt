@@ -29,6 +29,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -474,7 +475,8 @@ class WebUIFragment : Fragment() {
         val target = webView ?: return@Runnable
         arguments?.getString(ARG_URL)?.let { target.loadUrl(it) }
     }
-    private val exportQueue = ExportSaveQueue()
+    @VisibleForTesting
+    internal val exportQueue = ExportSaveQueue()
     // Each main-frame document starts hidden and is revealed only once it has
     // both finished loading and applied its theme (aw-android#300).
     private var navigationId = 0L
@@ -513,10 +515,13 @@ class WebUIFragment : Fragment() {
         writeExportSnapshot(outState, exportQueue.snapshot())
     }
 
-    override fun onStart() {
-        super.onStart()
-        // Recreating during an async write restores waiting items with no in-flight
-        // picker. Resume them here; if a picker is still open, inFlight is set.
+    override fun onResume() {
+        super.onResume()
+        // Recreating during an async write restores waiting items with no in-flight picker,
+        // and an export that finished while the app was in the background waits too. Resume
+        // them here; if a picker is still open, inFlight is set. Not in onStart(): the
+        // lifecycle only reaches STARTED after onStart() returns, so launchNextExportPicker()
+        // would still refuse.
         if (exportQueue.inFlight == null) {
             launchNextExportPicker()
         }
@@ -926,8 +931,13 @@ class WebUIFragment : Fragment() {
         }
     }
 
-    private fun launchNextExportPicker() {
-        if (!isAdded) return
+    @VisibleForTesting
+    internal fun launchNextExportPicker() {
+        // Require STARTED (not just isAdded): launching CreateDocument while stopped is
+        // silently aborted by Android 10+ Background Activity Launch restrictions without
+        // throwing or delivering a result, which would leave inFlight wedged forever.
+        // onResume() resumes the queued item once the fragment returns to the foreground.
+        if (!isAdded || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         val next = exportQueue.beginNext() ?: return
         try {
             createDocumentLauncher.launch(next.filename)
@@ -953,6 +963,7 @@ class WebUIFragment : Fragment() {
                 pending.deleteCache()
                 val activity = activity ?: return@thread
                 activity.runOnUiThread {
+                    if (!isAdded) return@runOnUiThread
                     if (ok) {
                         showExportToast(getString(R.string.export_saved, pending.filename))
                     } else {
