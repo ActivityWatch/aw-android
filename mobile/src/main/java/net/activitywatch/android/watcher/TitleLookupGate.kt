@@ -29,10 +29,6 @@ internal class TitleLookupGate(
         lastLookup = current
         return 0L
     }
-
-    companion object {
-        const val FIREFOX_PACKAGE = "org.mozilla.firefox"
-    }
 }
 
 /**

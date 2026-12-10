@@ -68,10 +68,12 @@ class WebWatcherTest {
         Assume.assumeTrue("No known browser packages installed on this device", browsers.isNotEmpty())
 
         browsers.forEach { browser ->
+            // Match the millisecond precision of the watcher's visit timestamps.
+            val startedAt = Instant.ofEpochMilli(System.currentTimeMillis())
             openUris(uris = testWebPages.map { it.url }, browser = browser)
             openHome() // to commit last event
 
-            val matchers = testWebPages.map { it.toMatcher(browser) }
+            val matchers = testWebPages.map { it.toMatcher(browser, notBefore = startedAt) }
 
             await("expected events for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
                 val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
