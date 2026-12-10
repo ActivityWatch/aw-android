@@ -277,6 +277,21 @@ object CategoryTimeWidgetUpdater {
             return result
         }
 
+        private val SHORT_HEX = Regex("^#[0-9a-fA-F]{3,4}$")
+
+        /**
+         * Expand CSS short hex to the long form [Color.parseColor] accepts:
+         * `#RGB` to `#RRGGBB`, and CSS `#RGBA` (alpha last) to Android's
+         * `#AARRGGBB` (alpha first). aw-webui uses short hex for its defaults,
+         * e.g. `COLOR_UNCAT = '#CCC'`. Other strings pass through unchanged.
+         */
+        internal fun expandShortHex(hex: String): String {
+            if (!SHORT_HEX.matches(hex)) return hex
+            val digits = hex.drop(1).map { "$it$it" }
+            val argb = if (digits.size == 4) listOf(digits[3]) + digits.take(3) else digits
+            return "#" + argb.joinToString("")
+        }
+
         /**
          * Resolve the 4-element color array for the bar chart: top-3 category colors
          * (from configured settings, falling back to hardcoded defaults) + others color.
@@ -294,7 +309,7 @@ object CategoryTimeWidgetUpdater {
                     val hex = if (name != null) configuredColors[name] else null
                     if (hex != null) {
                         try {
-                            Color.parseColor(hex)
+                            Color.parseColor(expandShortHex(hex))
                         } catch (_: IllegalArgumentException) {
                             Log.w(TAG, "Invalid color '$hex' for category '$name', using fallback")
                             FALLBACK_ACCENT_COLORS[i]
