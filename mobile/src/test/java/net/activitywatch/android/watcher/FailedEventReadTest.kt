@@ -12,6 +12,7 @@ import net.activitywatch.android.parseEventsJSON
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,7 +62,9 @@ class FailedEventReadTest {
         watcher.lastUpdated = previous
         Datastore.failedBucket = SESSION_BUCKET_ID
 
-        assertEquals(0, watcher.processEventsSinceLastUpdate())
+        assertThrows(SessionEventWatcher.IngestFailedException::class.java) {
+            watcher.processEventsSinceLastUpdate()
+        }
         assertEquals(previous, watcher.lastUpdated)
         assertEquals(listOf(SESSION_BUCKET_ID), Datastore.reads)
         assertEquals(0, UsageSource.queries)
@@ -74,7 +77,9 @@ class FailedEventReadTest {
         watcher.lastUpdated = previous
         Datastore.failedBucket = UNLOCK_BUCKET_ID
 
-        assertEquals(0, watcher.processEventsSinceLastUpdate())
+        assertThrows(SessionEventWatcher.IngestFailedException::class.java) {
+            watcher.processEventsSinceLastUpdate()
+        }
         assertEquals(previous, watcher.lastUpdated)
         assertEquals(listOf(SESSION_BUCKET_ID, UNLOCK_BUCKET_ID), Datastore.reads)
         assertEquals(0, UsageSource.queries)
