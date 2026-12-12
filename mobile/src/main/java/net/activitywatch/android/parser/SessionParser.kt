@@ -3,6 +3,7 @@ package net.activitywatch.android.parser
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import net.activitywatch.android.data.*
 import net.activitywatch.android.utils.SessionUtils
@@ -125,9 +126,14 @@ class SessionParser(private val context: Context) {
 
         Log.d(TAG, "Processing ${rawEvents.size} events and ${unlockTimestamps.size} unlocks")
 
+        val events = closeAbandonedForegroundIfHidden(
+            rawEvents.sortedBy { it.timeStamp },
+            now = currentTime,
+            lastVisibleAt = { pkg -> lastVisibleAt(pkg, currentTime) },
+        )
         return IngestBatch(
             sessions = parseEventsIntoSessions(
-                rawEvents.sortedBy { it.timeStamp }, currentTime,
+                events, currentTime,
                 openSessionEnd = currentTime, storedSessionStart = storedSessionStart
             ),
             unlockTimestamps = unlockTimestamps.sorted()
@@ -196,6 +202,29 @@ class SessionParser(private val context: Context) {
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
             UsageEvents.Event.DEVICE_SHUTDOWN -> true
             else -> false
+        }
+    }
+
+    private fun lastVisibleAt(packageName: String, now: Long): Long {
+        if (packageName.isEmpty()) return 0L
+        return try {
+            val start = (now - MAX_REASONABLE_SESSION_DURATION).coerceAtLeast(0L)
+            val stats = usageStatsManager.queryUsageStats(
+                UsageStatsManager.INTERVAL_BEST, start, now
+            ) ?: return 0L
+            var latest = 0L
+            for (stat in stats) {
+                if (stat.packageName != packageName) continue
+                latest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    maxOf(latest, stat.lastTimeVisible)
+                } else {
+                    maxOf(latest, stat.lastTimeUsed)
+                }
+            }
+            latest
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read last-visible time for $packageName: ${e.message}")
+            0L
         }
     }
 
@@ -394,3 +423,68 @@ internal fun parseForegroundSessions(
 
     return sessions
 }
+
+/**
+ * Work-profile UsageEvents omit ACTIVITY_PAUSED when the user leaves for a
+ * personal-profile app (ActivityWatch/aw-android#475). Incremental ingest then
+ * extends that session to "now" until the screen turns off.
+ *
+ * Interval stats still record lastTimeVisible at leave time even when the event
+ * log does not. If that timestamp is after the last ACTIVITY_RESUMED, append a
+ * synthetic PAUSE there so [parseForegroundSessions] closes the session. A live
+ * session has lastTimeVisible equal to the last resume, so it is left alone.
+ */
+internal fun closeAbandonedForegroundIfHidden(
+    events: List<UsageEvent>,
+    now: Long,
+    lastVisibleAt: (String) -> Long,
+): List<UsageEvent> {
+    var openPackage: String? = null
+    var lastResumedAt = 0L
+    val resumedActivities = mutableSetOf<String>()
+
+    for (event in events) {
+        when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED -> {
+                if (openPackage == event.packageName) {
+                    resumedActivities.add(event.className)
+                    lastResumedAt = event.timeStamp
+                    continue
+                }
+                openPackage = event.packageName
+                lastResumedAt = event.timeStamp
+                resumedActivities.clear()
+                resumedActivities.add(event.className)
+            }
+            UsageEvents.Event.ACTIVITY_PAUSED -> {
+                if (openPackage == event.packageName) {
+                    resumedActivities.remove(event.className)
+                    if (resumedActivities.isEmpty()) {
+                        openPackage = null
+                    }
+                }
+            }
+            UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+            UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                openPackage = null
+                resumedActivities.clear()
+            }
+        }
+    }
+
+    val pkg = openPackage ?: return events
+    val end = lastVisibleAt(pkg)
+    if (end <= lastResumedAt || end > now) return events
+    // One PAUSE per still-resumed class: parseForegroundSessions only closes
+    // once the set is empty (#401). A single PAUSE for the last class would
+    // leave earlier activities holding the session open until "now".
+    return events + resumedActivities.map { cls ->
+        UsageEvent(
+            eventType = UsageEvents.Event.ACTIVITY_PAUSED,
+            timeStamp = end,
+            packageName = pkg,
+            className = cls,
+        )
+    }
+}
+
