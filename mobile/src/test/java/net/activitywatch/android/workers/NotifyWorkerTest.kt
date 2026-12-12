@@ -268,12 +268,12 @@ class NotifyWorkerTest {
         """[{"cat_events":[${events.joinToString(",")}]}]"""
 
     /**
-     * NotifyWorker groups by `$category[0]` so a "Work" alert includes every
-     * Work subcategory. This is the intended match against [CategoryAlert.category]
-     * (top-level names in DEFAULT_ALERTS). See ActivityWatch/aw-android#231.
+     * A top-level "Work" alert includes every Work subcategory (DEFAULT_ALERTS
+     * rely on this), and each subcategory gets its own " > "-joined key so it can
+     * be alerted on separately. See ActivityWatch/aw-android#472 and #231.
      */
     @Test
-    fun parseCategorySeconds_rollsSubcategoriesIntoTopLevel() {
+    fun parseCategorySeconds_aggregatesEveryCategoryLevel() {
         val result = parseCategorySeconds(
             response(
                 catEvent(60.0, "Work", "Programming"),
@@ -282,9 +282,27 @@ class NotifyWorkerTest {
         )
 
         assertEquals(90.0, result["Work"]!!, 0.0)
+        assertEquals(60.0, result["Work > Programming"]!!, 0.0)
+        assertEquals(30.0, result["Work > Planning"]!!, 0.0)
         assertEquals(90.0, result[null]!!, 0.0)
-        assertNull(result["Work > Programming"])
         assertNull(result["Programming"])
+    }
+
+    @Test
+    fun parseCategorySeconds_subcategoryAlertMatchesOnlyItsSubtree() {
+        val result = parseCategorySeconds(
+            response(
+                catEvent(40.0, "Media", "Social Media", "Twitter"),
+                catEvent(20.0, "Media", "Social Media", "Reddit"),
+                catEvent(30.0, "Media", "Video")
+            )
+        )
+
+        assertEquals(90.0, result["Media"]!!, 0.0)
+        assertEquals(60.0, result["Media > Social Media"]!!, 0.0)
+        assertEquals(40.0, result["Media > Social Media > Twitter"]!!, 0.0)
+        assertEquals(30.0, result["Media > Video"]!!, 0.0)
+        assertEquals(90.0, result[null]!!, 0.0)
     }
 
     @Test
@@ -304,7 +322,7 @@ class NotifyWorkerTest {
     }
 
     @Test
-    fun parseCategorySeconds_collapsesUncategorizedSubcategories() {
+    fun parseCategorySeconds_rollsUncategorizedSubcategoriesIntoParent() {
         val result = parseCategorySeconds(
             response(
                 catEvent(20.0, "Uncategorized", "Browser"),
@@ -313,7 +331,8 @@ class NotifyWorkerTest {
         )
 
         assertEquals(30.0, result["Uncategorized"]!!, 0.0)
-        assertEquals(1, result.keys.filterNotNull().size)
+        assertEquals(20.0, result["Uncategorized > Browser"]!!, 0.0)
+        assertEquals(30.0, result[null]!!, 0.0)
     }
 
     @Test

@@ -185,21 +185,18 @@ internal fun alertConfigHash(alert: CategoryAlert): Int =
 /**
  * Parse category durations from the androidQuery response.
  *
- * Groups by `$category[0]` (top-level only). This is intentional, not a leftover
- * of the widget grouping that #231 briefly changed to full-path.
+ * Aggregates over every level of the category path, like desktop aw-notify-rs
+ * (`CategoryAggregation::AllLevels`): an event in `["Work", "Programming"]` adds
+ * its duration to both `"Work"` and `"Work > Programming"`. Alert keys
+ * ([CategoryAlert.category]) are matched against these paths, so a top-level
+ * `"Work"` alert still includes every Work subcategory (as [DEFAULT_ALERTS]
+ * expect), and a `"Work > Programming"` alert covers only that subtree.
  *
- * Alert keys ([CategoryAlert.category]) are top-level names like `"Work"` /
- * `"YouTube"` — the same shape as [DEFAULT_ALERTS] and as desktop aw-notify's
- * AllLevels *parent* key. A "Work" alert means "notify me after 2h of Work",
- * which must include Work > Coding, Work > Planning, etc. Matching on the
- * full path would silently stop those default alerts from firing.
- *
- * Nested-path alerts (`"Work > Programming"`) are not supported on Android;
- * desktop aw-notify AllLevels aggregation would be needed for that. Don't
- * "fix" this to match the widget's full-path experiment in #231.
- *
- * See ActivityWatch/aw-android#231 (widget grouping) and #142.
+ * See ActivityWatch/aw-android#472 (subcategory alerts), #231 and #142.
  */
+// Separator between category levels in alert keys, matching desktop aw-notify-rs.
+internal const val CATEGORY_PATH_SEPARATOR = " > "
+
 internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
     val categories = mutableMapOf<String?, Double>()
     var totalDuration = 0.0
@@ -218,8 +215,11 @@ internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
             val categoryArray = data.optJSONArray("\$category")
             if (categoryArray == null || categoryArray.length() == 0) continue
 
-            val topLevel = categoryArray.optString(0, "Uncategorized")
-            categories[topLevel] = (categories[topLevel] ?: 0.0) + duration
+            val path = (0 until categoryArray.length()).map { categoryArray.optString(it) }
+            for (depth in 1..path.size) {
+                val key = path.subList(0, depth).joinToString(CATEGORY_PATH_SEPARATOR)
+                categories[key] = (categories[key] ?: 0.0) + duration
+            }
             totalDuration += duration
         }
     } catch (e: Exception) {
