@@ -64,6 +64,12 @@ on:
         default: false
         type: boolean
 
+# Serialize releases: two dispatches racing would both bump versionName and
+# push competing tags. Queue the second instead of cancelling a running one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   release:
     name: Bump versionName, commit, and tag

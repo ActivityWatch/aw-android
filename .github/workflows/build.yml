@@ -390,12 +390,22 @@ jobs:
     # Central 429 there fails every Robolectric test class
     # (`AssertionError at MavenArtifactFetcher.java:129`, e.g. master run
     # 45224529370 and PR run 45427549886). Cache the downloaded jars.
+    # Key on what decides which jars Robolectric fetches: its version in
+    # mobile/build.gradle and the @Config sdk levels the tests ask for. Hashing
+    # all of mobile/src/test/** minted a new ~100 MB entry on every test edit.
+    - name: Robolectric SDK levels
+      id: robolectric-sdk
+      run: |
+        levels=$(grep -rhoE 'sdk *= *\[[^]]*\]' mobile/src/test | sort -u | tr -d ' \n' || true)
+        # Hashed: cache keys may not contain commas, e.g. sdk=[28,33].
+        echo "hash=$(printf '%s' "$levels" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
     - name: Restore Robolectric SDK jars
       id: robolectric-cache
       uses: actions/cache/restore@v4
       with:
         path: ~/.m2/repository/org/robolectric
-        key: robolectric-${{ hashFiles('mobile/build.gradle', 'mobile/src/test/**') }}
+        key: robolectric-${{ hashFiles('mobile/build.gradle') }}-${{ steps.robolectric-sdk.outputs.hash }}
         restore-keys: robolectric-
 
     # Test
