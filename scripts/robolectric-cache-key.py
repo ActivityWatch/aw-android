@@ -30,6 +30,14 @@ for path in Path("mobile/src/test").rglob("*"):
                     depth -= 1
                 end += 1
             inputs.add(source[match.start() : end])
+        # SDK levels can be named constants defined in another file, e.g.
+        # @Config(sdk = [TEST_SDK]); hash constant definitions so a changed
+        # value invalidates the key even when the annotation text is unchanged.
+        for match in re.finditer(
+            r"\b(?:const\s+val|static\s+final\s+(?:int|int\[\]))\s+\w+[^=\n;]*=[^\n;]*",
+            source,
+        ):
+            inputs.add(match.group(0))
 
 # Deduplicate class-level declarations: another test with the same config does
 # not need another immutable ~100 MB cache. JSON preserves input boundaries.

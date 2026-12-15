@@ -18,12 +18,14 @@ STEP = {"run": textwrap.dedent(BLOCK)}
 
 
 class RobolectricCacheKeyTest(unittest.TestCase):
-    def key(self, source="", properties=None):
+    def key(self, source="", properties=None, helper=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tests = root / "mobile/src/test"
             tests.mkdir(parents=True)
             (tests / "Example.kt").write_text(source)
+            if helper is not None:
+                (tests / "Constants.kt").write_text(helper)
             if properties is not None:
                 resources = tests / "resources"
                 resources.mkdir()
@@ -55,6 +57,19 @@ class RobolectricCacheKeyTest(unittest.TestCase):
                 self.assertNotEqual(
                     self.key(annotation.replace("SDK", "29")),
                     self.key(annotation.replace("SDK", "33")),
+                )
+
+    def test_sdk_constant_changes_invalidate_cache(self):
+        # The annotation text is identical; only the shared constant differs.
+        for annotation, constant in (
+            ("@Config(sdk = [TEST_SDK])", "const val TEST_SDK = {}"),
+            ("@Config(sdk = [TEST_SDK])", "private const val TEST_SDK: Int = {}"),
+            ("@Config(sdk = {TEST_SDK})", "static final int TEST_SDK = {};"),
+        ):
+            with self.subTest(constant=constant):
+                self.assertNotEqual(
+                    self.key(annotation, helper=constant.format(29)),
+                    self.key(annotation, helper=constant.format(33)),
                 )
 
     def test_properties_changes_invalidate_cache(self):
