@@ -21,9 +21,11 @@ echo "Android API $(adb shell getprop ro.build.version.sdk), $browser"
 adb shell dumpsys package "$browser" | grep 'versionName='
 
 # Skip first-run consent and notification prompts on the fresh CI image.
+# The one-time Custom Tab minimize tip can interrupt a visit before Chrome
+# reports its title (#495). Keep the fixture on the ordinary browsing path.
 adb shell am force-stop "$browser"
 adb shell pm grant "$browser" android.permission.POST_NOTIFICATIONS
-adb shell 'echo "chrome --disable-fre --no-first-run --disable-default-browser-promo --disable-search-engine-choice-screen" > /data/local/tmp/chrome-command-line'
+adb shell 'echo "chrome --disable-fre --no-first-run --disable-default-browser-promo --disable-search-engine-choice-screen --disable-features=IPH_CCTMinimized" > /data/local/tmp/chrome-command-line'
 trap 'adb shell am clear-debug-app; adb shell rm -f /data/local/tmp/chrome-command-line' EXIT
 adb shell am set-debug-app --persistent "$browser"
 
