@@ -45,9 +45,9 @@ class TitleLookupGateTest {
 
     @Test
     fun firefoxUsesTheSameBoundedRetryInterval() {
-        assertEquals(0L, gate.delayBeforeLookup(TitleLookupGate.FIREFOX_PACKAGE, hasTitle = false))
+        assertEquals(0L, gate.delayBeforeLookup(FIREFOX_STABLE_PACKAGE, hasTitle = false))
         clock += 100
-        assertEquals(TITLE_LOOKUP_MS - 100, gate.delayBeforeLookup(TitleLookupGate.FIREFOX_PACKAGE, hasTitle = false))
+        assertEquals(TITLE_LOOKUP_MS - 100, gate.delayBeforeLookup(FIREFOX_STABLE_PACKAGE, hasTitle = false))
     }
 
     @Test
