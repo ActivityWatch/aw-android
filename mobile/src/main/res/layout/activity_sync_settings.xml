@@ -71,13 +71,21 @@
             android:text="Choose Directory"
             style="@style/Widget.AppCompat.Button.Borderless" />
 
+        <Button
+            android:id="@+id/btn_prepare_private_sync"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Prepare Private Storage"
+            android:visibility="gone"
+            style="@style/Widget.AppCompat.Button.Borderless" />
+
         <!-- Help text -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorSecondary"
-            android:text="ActivityWatch can sync data between devices. Choose a directory accessible to your sync tool (e.g. Syncthing, Dropbox) — the Downloads folder is a common choice.\n\nSync is off by default. Enable it only after selecting a directory." />
+            android:text="ActivityWatch can sync data between devices. Choose a directory accessible to your sync tool (e.g. Syncthing, Dropbox) — the Downloads folder is a common choice.\n\nOn Android 8–9, pause tools using the old Android/data sync folder, choose a shared mirror folder here, then tap Prepare Private Storage. Keep those tools paused until the first sync succeeds. Existing sync data is copied into private app storage. After verifying sync with the new folder, remove the old external copy manually: it may contain historical activity data and is no longer updated.\n\nSync is off by default. Enable it only after selecting a directory." />
 
     </LinearLayout>
 </ScrollView>

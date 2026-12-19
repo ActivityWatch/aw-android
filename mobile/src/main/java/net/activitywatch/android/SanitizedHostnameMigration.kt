@@ -356,7 +356,7 @@ object SanitizedHostnameMigration {
     internal fun caseRenameJournal(syncDir: File): File =
         File(syncDir.parentFile, ".${syncDir.name}.aw-case-rename")
 
-    private fun recoverCaseRename(syncDir: File): Boolean {
+    internal fun recoverCaseRename(syncDir: File): Boolean {
         val journal = caseRenameJournal(syncDir)
         if (!journal.exists()) return true
         try {

@@ -159,7 +159,13 @@ class BackgroundService : Service() {
                     Log.i(TAG, "Service destroyed while the server start was waiting; skipping")
                     return@launch
                 }
-                migrateSyncFoldersBeforeServer(this@BackgroundService)
+                // A failed staging migration must not stop ordinary tracking. Sync
+                // retries it on its own executor and reports failure before native IO.
+                try {
+                    migrateSyncFoldersBeforeServer(this@BackgroundService)
+                } catch (e: java.io.IOException) {
+                    Log.w(TAG, "Sync storage migration deferred; sync will retry", e)
+                }
                 // Under the same lock as the migration so overlapping
                 // onStartCommand invocations and the deferred rewrite thread
                 // can never interleave with the server opening the database.
