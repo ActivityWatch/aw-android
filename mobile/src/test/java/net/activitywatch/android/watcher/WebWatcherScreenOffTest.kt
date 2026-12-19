@@ -83,7 +83,8 @@ class WebWatcherScreenOffTest {
         val ctor = type.declaredConstructors.first().apply { isAccessible = true }
         val dueAt = android.os.SystemClock.uptimeMillis() + 1_000
         field(fieldName).set(service, ctor.newInstance(browser, dueAt, runnable))
-        Handler(Looper.getMainLooper()).postAtTime(runnable, dueAt)
+        // Must be the service's own handler: removeCallbacks only matches its own target.
+        (field("mainHandler").get(service) as Handler).postAtTime(runnable, dueAt)
     }
 
     @Test
