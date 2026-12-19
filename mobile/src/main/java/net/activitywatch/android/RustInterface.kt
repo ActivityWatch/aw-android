@@ -344,11 +344,13 @@ class RustInterface(context: Context? = null) {
     fun getBucketsJSON(): JSONObject = parseBucketsJSON(getBuckets())
 
     /**
+     * @param limit Maximum number of events to return, or `-1` (default) for no limit.
+     *   Passing `0` binds SQLite `LIMIT 0` and always returns an empty array.
      * @throws JSONException when the datastore could not be read. The JNI reports that as
      *   `{"error": "..."}`, which is not an event list; it used to be swallowed into an
      *   empty array, making a failed read indistinguishable from a bucket with no events.
      */
-    fun getEventsJSON(bucket_id: String, limit: Int = 0): JSONArray =
+    fun getEventsJSON(bucket_id: String, limit: Int = -1): JSONArray =
         parseEventsJSON(getEvents(bucket_id, limit))
 
     fun getDeviceName(context: Context): String = deviceHostname(context)
