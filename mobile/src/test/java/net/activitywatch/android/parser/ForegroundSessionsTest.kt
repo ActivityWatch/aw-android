@@ -8,7 +8,7 @@ import org.junit.Test
 class ForegroundSessionsTest {
     private val hour = 60 * 60 * 1000L
 
-    private fun event(type: Int, time: Long, pkg: String = "") = UsageEvent(type, time, pkg, "")
+    private fun event(type: Int, time: Long, pkg: String = "", cls: String = "") = UsageEvent(type, time, pkg, cls)
 
     private fun parse(vararg events: UsageEvent) =
         parseForegroundSessions(events.toList()) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
@@ -142,5 +142,112 @@ class ForegroundSessionsTest {
             activity(UsageEvents.Event.ACTIVITY_PAUSED, 120_000L),
         )
         assertEquals(listOf(Triple("chat", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun ingestToNowOvercountsWhenWorkProfileOmitsPause() {
+        // ActivityWatch/aw-android#475: work-profile UsageEvents omit ACTIVITY_PAUSED
+        // when the user leaves for a personal-profile app. Incremental ingest used
+        // to extend that session to "now" until the screen turned off.
+        val sessions = parseForegroundSessions(
+            listOf(event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk")),
+            openSessionEnd = hour,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("vk", 0L, hour)), sessions)
+    }
+
+    @Test
+    fun hiddenPackageGetsASyntheticPauseAtLastVisible() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk")),
+            now = hour,
+            lastVisibleAt = { 60_000L },
+        )
+        assertEquals(
+            listOf(
+                Triple("vk", 0L, 60_000L),
+            ),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
+    }
+
+    @Test
+    fun stillVisiblePackageIsNotClosedEarly() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk")),
+            now = hour,
+            lastVisibleAt = { 0L },
+        )
+        assertEquals(
+            listOf(Triple("vk", 0L, hour)),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
+    }
+
+    @Test
+    fun screenOffAlreadyClosedSessionNeedsNoSyntheticPause() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk"),
+                event(UsageEvents.Event.SCREEN_NON_INTERACTIVE, 10 * 60 * 1000L),
+            ),
+            now = hour,
+            lastVisibleAt = { 60_000L },
+        )
+        assertEquals(
+            listOf(Triple("vk", 0L, 10 * 60 * 1000L)),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
+    }
+
+    @Test
+    fun lastVisibleBeforeResumeDoesNotInject() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(event(UsageEvents.Event.ACTIVITY_RESUMED, 50_000L, "vk")),
+            now = hour,
+            lastVisibleAt = { 10_000L },
+        )
+        assertEquals(
+            listOf(Triple("vk", 50_000L, hour)),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
+    }
+
+    @Test
+    fun hiddenPackageWithTwoResumedActivitiesGetsPausedOnce() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 5_000L, "vk", "Chat"),
+            ),
+            now = hour,
+            lastVisibleAt = { 60_000L },
+        )
+        assertEquals(
+            listOf(Triple("vk", 0L, 60_000L)),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
+    }
+
+    @Test
+    fun sameAppReresumeWithLastVisibleAtSecondResumeStaysOpen() {
+        val events = closeAbandonedForegroundIfHidden(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 5_000L, "vk", "Chat"),
+            ),
+            now = hour,
+            lastVisibleAt = { 5_000L },
+        )
+        assertEquals(
+            listOf(Triple("vk", 0L, hour)),
+            parseForegroundSessions(events, openSessionEnd = hour) { it }
+                .map { Triple(it.packageName, it.startTime, it.endTime) },
+        )
     }
 }
