@@ -90,4 +90,47 @@ class WebWatcherActiveWindowTest {
         assertEquals(1, writer.submitted)
         assertNull(tracker().currentBrowser)
     }
+
+    private fun setWindowId(event: AccessibilityEvent, id: Int) {
+        android.view.accessibility.AccessibilityRecord::class.java
+            .getDeclaredMethod("setWindowId", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .invoke(event, id)
+    }
+
+    @Test
+    @Config(shadows = [CountingAccessibilityService::class])
+    fun `non-browser window changes do not query rootInActiveWindow when no browser session is active`() {
+        CountingAccessibilityService.rootQueries = 0
+        activeWindow("org.example.notes")
+
+        service.onAccessibilityEvent(
+            AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                packageName = "org.example.notes"
+                setWindowId(this, 10)
+            }
+        )
+        service.onAccessibilityEvent(
+            AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                packageName = "org.example.chat"
+                setWindowId(this, 11)
+            }
+        )
+
+        assertEquals(0, CountingAccessibilityService.rootQueries)
+        assertEquals(0, writer.submitted)
+    }
+
+    @org.robolectric.annotation.Implements(android.accessibilityservice.AccessibilityService::class)
+    class CountingAccessibilityService : org.robolectric.shadows.ShadowAccessibilityService() {
+        companion object {
+            var rootQueries = 0
+        }
+
+        @org.robolectric.annotation.Implementation
+        override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
+            rootQueries++
+            return super.getRootInActiveWindow()
+        }
+    }
 }
