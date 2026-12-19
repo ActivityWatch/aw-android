@@ -60,9 +60,14 @@ class MediaWatcher : NotificationListenerService() {
         ri?.insertEvent(BUCKET_ID, start, durationSeconds, data)
     }
 
-    // Handler thread only. False between teardown and the next session scan, so a callback
-    // or poll already queued when the listener disconnected can't reopen a segment.
-    private var connected = false
+    // Written on the main thread (disconnect) and the handler thread (register, teardown);
+    // read on the handler thread, so callbacks and polls queued around a disconnect return
+    // early instead of reopening a segment.
+    @Volatile private var connected = false
+    @Volatile private var listenerAttached = false
+    // Handler thread only. Set only when the native library can't be loaded, which retrying
+    // won't fix; a datastore error while creating the bucket is retried on the next poll.
+    private var initFailed = false
 
     // Polling mechanism to prevent 60-second cutoffs
     private var handler: android.os.Handler? = null
@@ -79,19 +84,14 @@ class MediaWatcher : NotificationListenerService() {
         // main thread. This is posted before the polling runnable and per-session callbacks (all
         // on the same looper), so ri is initialized before the first poll; any event arriving
         // earlier is dropped by the ri?. null-safe calls.
-        handler?.post {
-            try {
-                val r = RustInterface(applicationContext)
-                r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)
-                ri = r
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize media bucket", e)
-            }
-        }
+        handler?.post { ensureInitialized() }
 
         val localRunnable = object : Runnable {
             override fun run() {
+                if (!connected) return
+                ensureInitialized()
                 pollActiveSessions()
+                // If disconnect() lands while this runs, the teardown it posts removes this.
                 handler?.postDelayed(this, POLL_INTERVAL_MS)
             }
         }
@@ -99,11 +99,38 @@ class MediaWatcher : NotificationListenerService() {
         sessionManager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager
     }
 
+    // Handler thread only. Idempotent, and called again on connect and on every poll, so a
+    // disconnect() that drops onCreate's init post, or a datastore that isn't ready yet at
+    // boot, doesn't leave ri null for the rest of the process.
+    private fun ensureInitialized() {
+        if (ri != null || initFailed) return
+        try {
+            val r = RustInterface(applicationContext)
+            // Only once the bucket exists: writes to a missing bucket fail, and a set ri
+            // would stop the retries.
+            if (r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)) {
+                ri = r
+            } else {
+                Log.w(TAG, "Media bucket not created yet; will retry")
+            }
+        } catch (e: LinkageError) {
+            // System.loadLibrary throws UnsatisfiedLinkError (an Error, not Exception).
+            initFailed = true
+            Log.e(TAG, "Failed to load native library; media tracking disabled", e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize media bucket; will retry", e)
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.i(TAG, "MediaWatcher listener connected")
-        handler?.post { registerActiveSessionListener() }
-        pollingRunnable?.let { handler?.postDelayed(it, POLL_INTERVAL_MS) }
+        listenerAttached = true
+        handler?.post {
+            if (!listenerAttached) return@post
+            ensureInitialized()
+            registerActiveSessionListener()
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -135,8 +162,18 @@ class MediaWatcher : NotificationListenerService() {
      */
     private fun registerActiveSessionListener() {
         connected = true
+        // Scheduled here, on the handler thread, rather than in onListenerConnected: a teardown
+        // still queued from a previous disconnect runs first and cancels the old poll, so it
+        // can't also cancel this connection's.
+        pollingRunnable?.let {
+            handler?.removeCallbacks(it)
+            handler?.postDelayed(it, POLL_INTERVAL_MS)
+        }
         val componentName = ComponentName(this, MediaWatcher::class.java)
         try {
+            activeSessionsListener?.let { existing ->
+                sessionManager?.removeOnActiveSessionsChangedListener(existing)
+            }
             val listener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
                 onActiveSessionsChanged(controllers)
             }
@@ -311,6 +348,8 @@ class MediaWatcher : NotificationListenerService() {
     // Called on the main thread. Teardown runs on the handler thread, after any session scan
     // already running there, so a scan can never register callbacks after it.
     private fun disconnect() {
+        listenerAttached = false
+        connected = false
         // Drops queued polls, callbacks and a session scan that hasn't started yet.
         handler?.removeCallbacksAndMessages(null)
         val now = Instant.now()
@@ -320,6 +359,7 @@ class MediaWatcher : NotificationListenerService() {
     // Handler thread only. Ends at [disconnectedAt] whatever is still playing.
     private fun unregisterAllCallbacks(disconnectedAt: Instant) {
         connected = false
+        pollingRunnable?.let { handler?.removeCallbacks(it) }
         // Remove the active sessions listener to prevent leaks
         activeSessionsListener?.let { listener ->
             sessionManager?.removeOnActiveSessionsChangedListener(listener)
