@@ -177,11 +177,19 @@ class CategoryTimeWidgetUpdaterTest {
     }
 
     @Test
+    fun expandShortHex_rotatesEightDigitCssRgbaToAndroidArgb() {
+        // CSS #RRGGBBAA puts alpha last; Android's #AARRGGBB puts it first.
+        assertEquals("#80FF0000", CategoryTimeWidgetUpdater.expandShortHex("#FF000080"))
+        assertEquals("#ff00bfa5", CategoryTimeWidgetUpdater.expandShortHex("#00bfa5ff"))
+    }
+
+    @Test
     fun expandShortHex_leavesOtherStringsAlone() {
         assertEquals("#00BFA5", CategoryTimeWidgetUpdater.expandShortHex("#00BFA5"))
         assertEquals("#CC", CategoryTimeWidgetUpdater.expandShortHex("#CC"))
         assertEquals("red", CategoryTimeWidgetUpdater.expandShortHex("red"))
         assertEquals("#GGG", CategoryTimeWidgetUpdater.expandShortHex("#GGG"))
+        assertEquals("#GGGGGGGG", CategoryTimeWidgetUpdater.expandShortHex("#GGGGGGGG"))
     }
 
     @Test

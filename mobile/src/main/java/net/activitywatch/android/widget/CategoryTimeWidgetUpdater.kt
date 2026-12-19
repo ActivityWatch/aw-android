@@ -278,14 +278,20 @@ object CategoryTimeWidgetUpdater {
         }
 
         private val SHORT_HEX = Regex("^#[0-9a-fA-F]{3,4}$")
+        private val LONG_HEX_ALPHA = Regex("^#[0-9a-fA-F]{8}$")
 
         /**
-         * Expand CSS short hex to the long form [Color.parseColor] accepts:
-         * `#RGB` to `#RRGGBB`, and CSS `#RGBA` (alpha last) to Android's
-         * `#AARRGGBB` (alpha first). aw-webui uses short hex for its defaults,
-         * e.g. `COLOR_UNCAT = '#CCC'`. Other strings pass through unchanged.
+         * Convert CSS hex colors to the form [Color.parseColor] accepts:
+         * `#RGB` to `#RRGGBB`, `#RGBA` (alpha last) to Android's `#AARRGGBB`
+         * (alpha first), and `#RRGGBBAA` (alpha last) to `#AARRGGBB`.
+         * aw-webui uses short hex for its defaults (e.g. `COLOR_UNCAT = '#CCC'`)
+         * and CSS `#RRGGBBAA` in its free-text color picker. Other strings pass
+         * through unchanged.
          */
         internal fun expandShortHex(hex: String): String {
+            if (LONG_HEX_ALPHA.matches(hex)) {
+                return "#" + hex.substring(7, 9) + hex.substring(1, 7)
+            }
             if (!SHORT_HEX.matches(hex)) return hex
             val digits = hex.drop(1).map { "$it$it" }
             val argb = if (digits.size == 4) listOf(digits[3]) + digits.take(3) else digits
