@@ -10,16 +10,23 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.text.InputType
 import android.util.Log
 import android.view.MenuItem
 import android.widget.Button
 import android.widget.CompoundButton
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.appcompat.widget.SwitchCompat
+import net.activitywatch.android.sync.RemoteUsageWorker
+import net.activitywatch.android.sync.readRemoteUsageConfig
+import net.activitywatch.android.sync.remoteUsageConfig
 import java.text.DateFormat
 import java.util.Date
 
@@ -211,6 +218,7 @@ class SyncSettingsActivity : AppCompatActivity() {
         tvLastSyncStatus = findViewById(R.id.tv_last_sync_status)
         tvNextSyncStatus = findViewById(R.id.tv_next_sync_status)
         btnChooseDir = findViewById(R.id.btn_choose_sync_dir)
+        findViewById<Button>(R.id.btn_remote_usage_sync).setOnClickListener { showRemoteUsageSettings() }
 
         refreshUI()
 
@@ -245,6 +253,50 @@ class SyncSettingsActivity : AppCompatActivity() {
         )
         nextSyncRefreshHandler.removeCallbacks(nextSyncRefreshRunnable)
         nextSyncRefreshHandler.postDelayed(nextSyncRefreshRunnable, NEXT_SYNC_REFRESH_INTERVAL_MS)
+    }
+
+    private fun showRemoteUsageSettings() {
+        val config = try {
+            readRemoteUsageConfig(remoteUsageConfig(this))
+        } catch (_: Exception) {
+            Toast.makeText(this, R.string.remote_usage_settings_error, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val url = EditText(this).apply {
+            setHint(R.string.remote_usage_url)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(config?.optString("url").orEmpty())
+        }
+        val key = EditText(this).apply {
+            setHint(R.string.remote_usage_key)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+        }
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply { setText(R.string.remote_usage_explanation) })
+            addView(url)
+            addView(key)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(R.string.remote_usage_title)
+            .setView(fields)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.remote_usage_enable, null)
+        if (config != null) {
+            builder.setNeutralButton(R.string.remote_usage_disable) { _, _ -> RemoteUsageWorker.disable(this) }
+        }
+        val dialog = builder.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            try {
+                RemoteUsageWorker.enable(this, url.text.toString().trim(), key.text.toString().trim())
+                dialog.dismiss()
+            } catch (_: IllegalArgumentException) {
+                url.error = getString(R.string.remote_usage_invalid)
+            } catch (_: Exception) {
+                url.error = getString(R.string.remote_usage_settings_error)
+            }
+        }
     }
 
     override fun onResume() {

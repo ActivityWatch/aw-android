@@ -59,11 +59,11 @@ internal class RemoteImportTransport(
         }
     }
 
-    private companion object {
-        const val TIMEOUT_MS = 10_000
+    companion object {
+        private const val TIMEOUT_MS = 10_000
         const val MAX_BATCH_BYTES = 256 * 1024
 
-        fun importEndpoint(serverUrl: String): URL {
+        private fun importEndpoint(serverUrl: String): URL {
             val parsed = try {
                 URI(serverUrl.trim())
             } catch (_: java.net.URISyntaxException) {
