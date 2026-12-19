@@ -41,16 +41,18 @@ class WebWatcherDestroyTest {
 
     private fun tracker() = field("sessionTracker").get(service) as BrowserSessionTracker
 
-    // onDestroy unregisters the receiver onCreate registers; register it as onCreate would.
-    private fun registerPackageReceiver() {
-        val receiver = field("packageChangeReceiver").get(service) as BroadcastReceiver
-        service.registerReceiver(receiver, IntentFilter(Intent.ACTION_PACKAGE_ADDED))
+    // onDestroy unregisters the receivers onCreate registers; register them as onCreate would.
+    private fun registerReceivers() {
+        val packageReceiver = field("packageChangeReceiver").get(service) as BroadcastReceiver
+        service.registerReceiver(packageReceiver, IntentFilter(Intent.ACTION_PACKAGE_ADDED))
+        val screenOffReceiver = field("screenOffReceiver").get(service) as BroadcastReceiver
+        service.registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
 
     @Test
     fun `destroying the service queues the open browser visit`() {
         val writer = installRecordingWriter()
-        registerPackageReceiver()
+        registerReceivers()
         tracker().handleUrl("https://example.org/page", browser)
 
         service.onDestroy()
@@ -63,7 +65,7 @@ class WebWatcherDestroyTest {
     @Test
     fun `destroying the service with no open visit writes nothing`() {
         val writer = installRecordingWriter()
-        registerPackageReceiver()
+        registerReceivers()
 
         service.onDestroy()
 

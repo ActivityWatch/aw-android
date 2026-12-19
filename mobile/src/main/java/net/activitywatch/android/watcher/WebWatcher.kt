@@ -140,6 +140,24 @@ class WebWatcher : AccessibilityService() {
         }
     }
 
+    // End any open visit when the screen turns off, even if no keyguard window
+    // appears (delayed lock / Smart Lock, aw-android#487).
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_OFF) return
+            Log.i(TAG, "Screen turned off; ending active browser session")
+            titleFollowUp?.let {
+                mainHandler.removeCallbacks(it.runnable)
+                titleFollowUp = null
+            }
+            probeFollowUp?.let {
+                mainHandler.removeCallbacks(it.runnable)
+                probeFollowUp = null
+            }
+            handleUrl(null, newBrowser = null)
+        }
+    }
+
     // Applies stripProtocol uniformly to whatever extractor matched, so the logged url is
     // formatted identically no matter which browser/view-variant produced it.
     private fun extractUrl(packageName: String, event: AccessibilityEvent): String? = when (packageName) {
@@ -207,6 +225,12 @@ class WebWatcher : AccessibilityService() {
                 addAction(Intent.ACTION_PACKAGE_CHANGED)
                 addDataScheme("package")
             },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         // createBucketHelper() blocks on the datastore worker. Doing that on the
@@ -454,6 +478,7 @@ class WebWatcher : AccessibilityService() {
         handleUrl(null, newBrowser = null)
         writer.shutdown()
         unregisterReceiver(packageChangeReceiver)
+        unregisterReceiver(screenOffReceiver)
         detectionExecutor.shutdown()
         super.onDestroy()
     }
