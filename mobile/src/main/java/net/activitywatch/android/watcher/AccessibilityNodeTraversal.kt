@@ -19,11 +19,11 @@ internal const val MAX_TRAVERSAL_DEPTH = 64
 
 // Total number of nodes a traversal may obtain: the root, plus one per getChild() call.
 // A depth bound alone does not help against a wide tree, and this deliberately counts
-// *every* getChild() — including calls that return null and calls for a node too deep to
-// descend into — because each one is a binder round-trip on the accessibility service's
-// main thread. Counting only the nodes we actually visit would let a stale node with
-// thousands of null children, or a very wide node sitting at the depth bound, stall that
-// thread just as badly.
+// *every* getChild() — including calls that return null — because each one is a binder
+// round-trip on the accessibility service's main thread. Counting only the nodes we
+// actually visit would let a stale node with thousands of null children stall that thread
+// just as badly. Children past MAX_TRAVERSAL_DEPTH - 1 are pruned via childCount before
+// getChild() is ever called.
 internal const val MAX_TRAVERSAL_NODES = 2000
 
 // The operations the traversal core needs from a node. Exists so the core can be exercised
@@ -67,6 +67,13 @@ private fun <T : Any> traverse(
 ): T? {
     if (visit(root, 0)) return root
 
+    val rootChildren = ops.childCount(root)
+    if (rootChildren <= 0) return null
+    if (1 >= MAX_TRAVERSAL_DEPTH) {
+        onLimit("Accessibility tree traversal truncated: hit depth limit ($MAX_TRAVERSAL_DEPTH) after obtaining 1 nodes")
+        return null
+    }
+
     var depthLimited = false
     var budgetExceeded = false
     // The root plus every node we ask for, spent before the call so no getChild() escapes
@@ -74,7 +81,7 @@ private fun <T : Any> traverse(
     var obtained = 1
     var claimed: T? = null
     val stack = ArrayList<Frame<T>>()
-    stack.add(Frame(root, depth = 0, childCount = ops.childCount(root), owned = false))
+    stack.add(Frame(root, depth = 0, childCount = rootChildren, owned = false))
 
     while (stack.isNotEmpty()) {
         val frame = stack[stack.size - 1]
@@ -90,11 +97,6 @@ private fun <T : Any> traverse(
         obtained++
         val child = ops.getChild(frame.node, frame.nextChild++) ?: continue
         val childDepth = frame.depth + 1
-        if (childDepth >= MAX_TRAVERSAL_DEPTH) {
-            depthLimited = true
-            ops.recycle(child)
-            continue
-        }
         if (visit(child, childDepth)) {
             claimed = child
             break
@@ -103,7 +105,17 @@ private fun <T : Any> traverse(
             ops.recycle(child)
             continue
         }
-        stack.add(Frame(child, childDepth, ops.childCount(child), owned = true))
+        val grandChildren = ops.childCount(child)
+        if (grandChildren <= 0) {
+            ops.recycle(child)
+            continue
+        }
+        if (childDepth + 1 >= MAX_TRAVERSAL_DEPTH) {
+            depthLimited = true
+            ops.recycle(child)
+            continue
+        }
+        stack.add(Frame(child, childDepth, grandChildren, owned = true))
     }
 
     // Unwind whatever is left when we broke out early: every node still on the stack except
