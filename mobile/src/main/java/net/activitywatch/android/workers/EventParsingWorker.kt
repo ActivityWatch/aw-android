@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.watcher.SessionEventWatcher
 import net.activitywatch.android.watcher.UsageStatsWatcher
@@ -27,7 +28,10 @@ class EventParsingWorker(context: Context, params: WorkerParameters) : Worker(co
             // response (server down or starting up). An empty {} response means the server IS
             // reachable — it just has no buckets yet (e.g. fresh install) — so we proceed and
             // let processEventsSinceLastUpdate() create the bucket.
-            val ri = RustInterface(applicationContext)
+            // Through OffThreadInit, which rethrows a native load failure (UnsatisfiedLinkError,
+            // an Error) as an Exception, so it reaches the retry below instead of escaping.
+            val ri = OffThreadInit("EventParsingWorker-init", TAG) { RustInterface(applicationContext) }
+                .await() ?: return Result.retry()
             try {
                 ri.getBucketsJSON()
             } catch (e: JSONException) {
@@ -36,6 +40,8 @@ class EventParsingWorker(context: Context, params: WorkerParameters) : Worker(co
             }
 
             val watcher = SessionEventWatcher(applicationContext)
+            // Throws IngestFailedException when the batch could not run (unreadable cursor,
+            // contended lock); that is a retry, not a successful empty batch.
             val eventsSent = watcher.processEventsSinceLastUpdate()
             Log.i(TAG, "Successfully processed events: $eventsSent")
             Result.success()
