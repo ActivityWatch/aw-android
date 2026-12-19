@@ -89,7 +89,7 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
     companion object {
         private fun persistIfCurrent(config: AtomicFile, cursor: AtomicFile, session: String, state: JSONObject): Boolean =
             synchronized(remoteUsageLock) {
-                if (readRemoteUsageConfig(config)?.optString("session") != session) return false
+                if (readRemoteUsageConfig(config)?.optString("session") != session) return@synchronized false
                 writeRemoteUsageConfig(cursor, state)
                 true
             }
