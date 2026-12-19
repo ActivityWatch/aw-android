@@ -265,7 +265,18 @@ class WebWatcher : AccessibilityService() {
             val newUrl = extractUrl(browser, event)
             if (newUrl == null) {
                 maybeDumpTree(browser)
-                if (windowChanged) handleUrl(null, newBrowser = null)
+                if (windowChanged) {
+                    if (sessionTracker.currentBrowser == browser) {
+                        // Chrome-owned dialogs/popups (permission, save-password,
+                        // notification prompt) fire a window change with no url_bar.
+                        // Ending the visit here cuts an active page after ~0.4s
+                        // (aw-android#495). Keep it; leaving the browser still ends
+                        // the visit in onAccessibilityEvent.
+                        Log.i(TAG, "Browser-owned window change with no URL bar; keeping current visit")
+                    } else {
+                        handleUrl(null, newBrowser = null)
+                    }
+                }
             } else {
                 handleUrl(newUrl, newBrowser = browser)
             }
