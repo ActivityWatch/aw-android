@@ -1,7 +1,9 @@
 package net.activitywatch.android
 
 import android.Manifest
+import android.app.usage.UsageStatsManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -9,16 +11,19 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.GravityCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
@@ -30,7 +35,12 @@ import net.activitywatch.android.databinding.ActivityMainBinding
 import net.activitywatch.android.fragments.NativeAction
 import net.activitywatch.android.fragments.TestFragment
 import net.activitywatch.android.fragments.WebUIFragment
+import net.activitywatch.android.fragments.SHARED_EXPORTS_DIR
+import net.activitywatch.android.parser.collectUsageEventsDump
+import net.activitywatch.android.parser.formatUsageEventsDump
+import net.activitywatch.android.parser.writeUsageEventsDumpFile
 import net.activitywatch.android.watcher.UsageStatsWatcher
+import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -161,6 +171,34 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
     private fun openBugReport() {
         val device = "${Build.MANUFACTURER} ${Build.MODEL}"
         openExternalUrl(bugReportUrl(version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, device))
+    }
+
+    private fun shareUsageEventsDump() {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val now = System.currentTimeMillis()
+        val snapshot = collectUsageEventsDump(
+            usm = usm,
+            nowMs = now,
+            sdkInt = Build.VERSION.SDK_INT,
+            userHandle = Process.myUserHandle().toString(),
+            usageAccessAllowed = UsageStatsWatcher.isUsageAllowed(this),
+        )
+        val text = formatUsageEventsDump(snapshot)
+        try {
+            val dir = File(cacheDir, SHARED_EXPORTS_DIR)
+            val file = writeUsageEventsDumpFile(dir, text, now)
+            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, getString(R.string.export_usage_events_subject))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, getString(R.string.export_usage_events)))
+        } catch (e: Exception) {
+            Log.e(TAG, "usage-event export failed", e)
+            Toast.makeText(this, R.string.export_usage_events_failed, Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onFragmentInteraction(item: Uri) {
@@ -426,6 +464,9 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
             }
             R.id.nav_share -> {
                 openDashboardInBrowser()
+            }
+            R.id.nav_export_usage_events -> {
+                shareUsageEventsDump()
             }
             R.id.nav_send -> {
                 openBugReport()

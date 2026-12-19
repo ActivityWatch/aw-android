@@ -38,6 +38,10 @@
                         android:icon="@drawable/ic_menu_share"
                         android:title="@string/open_in_browser"/>
                 <item
+                        android:id="@+id/nav_export_usage_events"
+                        android:icon="@drawable/ic_menu_share"
+                        android:title="@string/export_usage_events"/>
+                <item
                         android:id="@+id/nav_send"
                         android:icon="@drawable/ic_menu_send"
                         android:title="Report bugs"/>

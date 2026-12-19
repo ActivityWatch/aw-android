@@ -49,4 +49,7 @@
     <string name="settings_screen_unavailable">This settings screen is not available on this device. Open Settings manually to grant the permission.</string>
     <string name="export_saved">Saved %1$s</string>
     <string name="export_save_failed">Could not save export</string>
+    <string name="export_usage_events">Export usage events</string>
+    <string name="export_usage_events_subject">ActivityWatch usage-event dump</string>
+    <string name="export_usage_events_failed">Could not export usage events</string>
 </resources>
