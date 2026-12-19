@@ -2,12 +2,16 @@ package net.activitywatch.android.watcher
 
 import android.content.BroadcastReceiver
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -70,5 +74,31 @@ class WebWatcherScreenOffTest {
 
         assertEquals(0, writer.submitted)
         assertEquals(browser, tracker().currentBrowser)
+    }
+
+    // Installs a follow-up of the private TitleFollowUp type that would run 1s from now.
+    private fun scheduleFollowUp(fieldName: String, ran: BooleanArray, index: Int) {
+        val runnable = Runnable { ran[index] = true }
+        val type = Class.forName("net.activitywatch.android.watcher.WebWatcher\$TitleFollowUp")
+        val ctor = type.declaredConstructors.first().apply { isAccessible = true }
+        val dueAt = android.os.SystemClock.uptimeMillis() + 1_000
+        field(fieldName).set(service, ctor.newInstance(browser, dueAt, runnable))
+        Handler(Looper.getMainLooper()).postAtTime(runnable, dueAt)
+    }
+
+    @Test
+    fun `screen off cancels pending title and probe follow-ups`() {
+        installRecordingWriter()
+        val ran = BooleanArray(2)
+        scheduleFollowUp("titleFollowUp", ran, 0)
+        scheduleFollowUp("probeFollowUp", ran, 1)
+
+        screenOffReceiver().onReceive(service, Intent(Intent.ACTION_SCREEN_OFF))
+        shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS)
+
+        assertFalse("title follow-up ran after screen off", ran[0])
+        assertFalse("probe follow-up ran after screen off", ran[1])
+        assertNull(field("titleFollowUp").get(service))
+        assertNull(field("probeFollowUp").get(service))
     }
 }
