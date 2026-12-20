@@ -166,9 +166,10 @@ class MediaWatcher : NotificationListenerService() {
         // Remove callbacks for sessions that are no longer active
         val staleTokens = activeControllers.keys - currentTokens
         val now = Instant.now()
+        val elapsed = SystemClock.elapsedRealtime()
         for (token in staleTokens) {
-            // An inactive session no longer reports state, so close its playback now.
-            segments.end(token, now)
+            // All absent sessions share a cutoff, even if a preceding write blocks.
+            segments.end(token, now, elapsed)
             val controller = activeControllers.remove(token)
             val callback = activeCallbacks.remove(token)
             if (controller != null && callback != null) {

@@ -68,8 +68,7 @@ internal class MediaPlaybackSegments<P>(
      * something that isn't recognisable playback (no metadata, an unknown state).
      */
     @Suppress("UNUSED_PARAMETER") // Preserve callers that supply the observation's wall time.
-    fun end(player: P, now: Instant) {
-        val elapsed = elapsedRealtime()
+    fun end(player: P, now: Instant, elapsed: Long = elapsedRealtime()) {
         open.remove(player)?.let { flush(it, elapsed) }
         lastStateKeys.remove(player)
     }

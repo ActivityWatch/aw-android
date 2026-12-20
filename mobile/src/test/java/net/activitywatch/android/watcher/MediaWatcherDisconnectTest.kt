@@ -1,5 +1,7 @@
 package net.activitywatch.android.watcher
 
+import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -52,4 +54,33 @@ class MediaWatcherDisconnectTest {
 
     @Test
     fun destroyDoesNotCountQueuedTeardownDelay() = delayedTeardown(destroy = true)
+
+    @Test
+    fun staleSessionBatchUsesOneCutoffDespiteSlowFirstWrite() {
+        val service = Robolectric.buildService(MediaWatcher::class.java).get()
+        val sessions = listOf(MediaSession(service, "first"), MediaSession(service, "second"))
+        val emitted = mutableListOf<Double>()
+        val segments = MediaPlaybackSegments<MediaSession.Token>(SystemClock::elapsedRealtime) { _, seconds, _ ->
+            emitted += seconds
+            // A synchronous datastore write delays processing the next stale player.
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+        }
+        field("segments").set(service, segments)
+        field("connected").setBoolean(service, true)
+        @Suppress("UNCHECKED_CAST")
+        val controllers = field("activeControllers").get(service) as MutableMap<MediaSession.Token, MediaController>
+        try {
+            for (session in sessions) {
+                controllers[session.sessionToken] = session.controller
+                segments.observe(session.sessionToken, "song", JSONObject(), true, Instant.ofEpochSecond(1000))
+            }
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(20))
+            MediaWatcher::class.java.getDeclaredMethod("onActiveSessionsChanged", List::class.java)
+                .apply { isAccessible = true }.invoke(service, emptyList<MediaController>())
+            assertEquals(listOf(20.0, 20.0), emitted)
+        } finally {
+            sessions.forEach { it.release() }
+            (field("handlerThread").get(service) as HandlerThread).quitSafely()
+        }
+    }
 }
