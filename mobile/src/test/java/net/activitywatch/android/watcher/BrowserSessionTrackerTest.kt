@@ -261,5 +261,12 @@ class BrowserSessionTrackerTest {
         clock.advanceSeconds(BROWSER_SEGMENT_MAX_LENGTH.seconds)
         val segment = checkNotNull(tracker.checkpoint())
         assertEquals(BROWSER_SEGMENT_MAX_LENGTH, segment.duration)
+        assertEquals(Instant.ofEpochSecond(1000), segment.start)
+        // Observe wall time through the next real visit, rather than only checkpoint().
+        tracker.handleUrl("example.org", "chrome")
+        clock.advanceSeconds(10)
+        val next = checkNotNull(tracker.handleUrl(null, null))
+        assertEquals(Instant.ofEpochSecond(1000 - 3600 + BROWSER_SEGMENT_MAX_LENGTH.seconds), next.start)
+        assertEquals(Duration.ofSeconds(10), next.duration)
     }
 }

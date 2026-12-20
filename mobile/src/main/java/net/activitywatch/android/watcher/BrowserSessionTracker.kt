@@ -59,8 +59,8 @@ internal class BrowserSessionTracker(
             }
         }
 
-        // An uninterrupted browser visit keeps one timeline across clock corrections.
-        lastUrlTimestamp = completed?.let { it.start.plus(it.duration) } ?: now()
+        // A changed URL/browser is a new visit and anchors to current wall time.
+        lastUrlTimestamp = now()
         lastUrlElapsed = elapsed
         lastUrl = newUrl
         lastBrowser = newBrowser

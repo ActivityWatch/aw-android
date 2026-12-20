@@ -48,8 +48,8 @@ internal class MediaPlaybackSegments<P>(
                 return false
             }
             segment?.let { flush(it, elapsed) }
-            val start = segment?.let { it.start.plusMillis(elapsed - it.elapsedStart) } ?: now
-            open[player] = Segment(key, data, start, elapsed)
+            // A new track anchors to wall time; only checkpoints of one track are contiguous.
+            open[player] = Segment(key, data, now, elapsed)
             lastStateKeys[player] = key
             return true
         }
@@ -75,8 +75,7 @@ internal class MediaPlaybackSegments<P>(
     }
 
     @Suppress("UNUSED_PARAMETER")
-    fun endAll(now: Instant) {
-        val elapsed = elapsedRealtime()
+    fun endAll(now: Instant, elapsed: Long = elapsedRealtime()) {
         open.values.forEach { flush(it, elapsed) }
         open.clear()
         lastStateKeys.clear()

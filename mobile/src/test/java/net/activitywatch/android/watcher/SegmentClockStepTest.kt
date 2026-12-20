@@ -47,14 +47,31 @@ class SegmentClockStepTest {
             assertEquals(start, checkpoint.start)
             assertEquals(300.0, checkpoint.durationSeconds, 0.0)
             elapsed = 320000
+            wall = start.plusSeconds(step + 320)
             val completed = tracker.handleUrl("example.org", "chrome")!!
             assertEquals(start.plusSeconds(300), completed.start)
             assertEquals(20.0, completed.durationSeconds, 0.0)
             elapsed = 330000
             val next = tracker.handleUrl(null, null)!!
-            assertEquals(start.plusSeconds(320), next.start)
+            assertEquals(wall, next.start)
             assertEquals(10.0, next.durationSeconds, 0.0)
         }
+    }
+
+    @Test
+    fun browserChangeReanchorsTheSameUrlToWallTime() {
+        val start = Instant.ofEpochSecond(1000)
+        var wall = start
+        var elapsed = 0L
+        val tracker = BrowserSessionTracker({ elapsed }, { wall })
+        tracker.handleUrl("example.com", "chrome")
+        elapsed = 20000
+        wall = start.plusSeconds(18020)
+        assertEquals(20.0, tracker.handleUrl("example.com", "firefox")!!.durationSeconds, 0.0)
+        elapsed = 30000
+        val next = tracker.handleUrl(null, null)!!
+        assertEquals(wall, next.start)
+        assertEquals(10.0, next.durationSeconds, 0.0)
     }
 
     @Test
@@ -71,6 +88,6 @@ class SegmentClockStepTest {
         segments.observe("player", "second", data, true, start.minusSeconds(3600))
         elapsed = 30000
         segments.endAll(start.plusSeconds(18000))
-        assertEquals(listOf(Emitted(start, 20.0), Emitted(start.plusSeconds(20), 10.0)), emitted)
+        assertEquals(listOf(Emitted(start, 20.0), Emitted(start.minusSeconds(3600), 10.0)), emitted)
     }
 }

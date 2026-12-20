@@ -8,6 +8,7 @@ import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -314,11 +315,12 @@ class MediaWatcher : NotificationListenerService() {
         // Drops queued polls, callbacks and a session scan that hasn't started yet.
         handler?.removeCallbacksAndMessages(null)
         val now = Instant.now()
-        handler?.post { unregisterAllCallbacks(now) }
+        val elapsed = SystemClock.elapsedRealtime()
+        handler?.post { unregisterAllCallbacks(now, elapsed) }
     }
 
     // Handler thread only. Ends at [disconnectedAt] whatever is still playing.
-    private fun unregisterAllCallbacks(disconnectedAt: Instant) {
+    private fun unregisterAllCallbacks(disconnectedAt: Instant, disconnectedElapsed: Long) {
         connected = false
         // Remove the active sessions listener to prevent leaks
         activeSessionsListener?.let { listener ->
@@ -332,6 +334,6 @@ class MediaWatcher : NotificationListenerService() {
         }
         activeControllers.clear()
         activeCallbacks.clear()
-        segments.endAll(disconnectedAt)
+        segments.endAll(disconnectedAt, disconnectedElapsed)
     }
 }
