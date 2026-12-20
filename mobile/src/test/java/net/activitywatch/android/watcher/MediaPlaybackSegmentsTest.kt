@@ -9,13 +9,15 @@ class MediaPlaybackSegmentsTest {
     private data class Emitted(val start: Long, val seconds: Double, val title: String)
 
     private val emitted = mutableListOf<Emitted>()
-    private val segments = MediaPlaybackSegments<String> { start, seconds, data ->
+    private var elapsed = 0L
+    private val segments = MediaPlaybackSegments<String>({ elapsed }) { start, seconds, data ->
         emitted += Emitted(start.epochSecond, seconds, data.getString("title"))
     }
 
     private fun at(seconds: Long) = Instant.ofEpochSecond(seconds)
 
     private fun observe(player: String, title: String, playing: Boolean, seconds: Long) {
+        elapsed = seconds * 1000
         val state = if (playing) "playing" else "paused"
         segments.observe(
             player, "$player|$title|$state", JSONObject().put("title", title), playing, at(seconds)
@@ -33,6 +35,7 @@ class MediaPlaybackSegmentsTest {
         assertEquals(emptyList<Emitted>(), emitted)
 
         observe("music", "song", playing = false, seconds = 130)
+        elapsed = 140000
         segments.end("podcast", at(140))
 
         assertEquals(
@@ -49,6 +52,7 @@ class MediaPlaybackSegmentsTest {
     fun trackChangeEndsThePreviousTrack() {
         observe("music", "first", playing = true, seconds = 0)
         observe("music", "second", playing = true, seconds = 200)
+        elapsed = 260000
         segments.endAll(at(260))
 
         assertEquals(

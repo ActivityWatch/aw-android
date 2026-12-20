@@ -44,7 +44,9 @@ class WebWatcherCheckpointTest {
     private val writer = RecordingWriter().also { field("writer").set(service, it) }
 
     init {
-        field("sessionTracker").set(service, BrowserSessionTracker { now })
+        field("sessionTracker").set(service, BrowserSessionTracker(
+            { now.epochSecond * 1000 }, { now }
+        ))
     }
 
     private fun handleUrl(url: String?, browser: String?) {

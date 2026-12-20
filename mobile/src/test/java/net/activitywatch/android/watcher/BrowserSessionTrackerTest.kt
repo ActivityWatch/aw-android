@@ -11,15 +11,20 @@ class BrowserSessionTrackerTest {
     // A clock we can advance/rewind by hand so duration math is deterministic and we can
     // reproduce a backward clock step (NTP sync, manual change) without waiting on real time.
     private class FakeClock(private var instant: Instant) {
-        fun advanceSeconds(seconds: Long) { instant = instant.plusSeconds(seconds) }
+        private var elapsedMillis = 0L
+        fun advanceSeconds(seconds: Long) {
+            instant = instant.plusSeconds(seconds)
+            elapsedMillis += seconds * 1000
+        }
         fun rewindSeconds(seconds: Long) { instant = instant.minusSeconds(seconds) }
         fun now(): Instant = instant
+        fun elapsed(): Long = elapsedMillis
     }
 
     @Test
     fun `first url does not emit a completed session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         val completed = tracker.handleUrl("example.com", "chrome")
 
@@ -29,7 +34,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `same url and browser does not emit a completed session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         val completed = tracker.handleUrl("example.com", "chrome")
@@ -40,7 +45,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `url change emits the previous url as a completed session with correct duration`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(30)
@@ -56,7 +61,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `browser change alone (same url) also ends the session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(5)
@@ -69,7 +74,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `unavailable url ends the previous browser session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(5)
 
@@ -93,7 +98,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `title set before the url changes is attached to the completed session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         tracker.handleWindowTitle("Example Domain")
@@ -106,7 +111,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `missing title defaults to empty string`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         val completed = tracker.handleUrl("example.org", "chrome")
@@ -118,7 +123,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `title does not carry over into the next session`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         tracker.handleWindowTitle("Example Domain")
@@ -141,9 +146,9 @@ class BrowserSessionTrackerTest {
     }
 
     @Test
-    fun `negative duration from a backward clock step is clamped to zero`() {
+    fun `wall clock step without elapsed time does not create duration`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
 
         tracker.handleUrl("example.com", "chrome")
         clock.rewindSeconds(60) // simulate NTP sync stepping the clock backward
@@ -171,7 +176,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `checkpoint writes the time already spent on an open visit`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         tracker.handleWindowTitle("Example Domain")
         clock.advanceSeconds(600)
@@ -190,7 +195,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `segments after a checkpoint cover the visit exactly once`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(600)
         val first = checkNotNull(tracker.checkpoint())
@@ -206,7 +211,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `checkpoint before the segment length writes nothing`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(BROWSER_SEGMENT_MAX_LENGTH.seconds - 1)
 
@@ -220,7 +225,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `title that arrives after a checkpoint is only on later segments`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         clock.advanceSeconds(600)
         assertEquals("", checkNotNull(tracker.checkpoint()).title)
@@ -234,7 +239,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `checkpoint without an open visit writes nothing`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         clock.advanceSeconds(600)
         assertNull(tracker.checkpoint())
 
@@ -247,7 +252,7 @@ class BrowserSessionTrackerTest {
     @Test
     fun `checkpoint resumes one segment after a backward clock step`() {
         val clock = FakeClock(Instant.ofEpochSecond(1000))
-        val tracker = BrowserSessionTracker(clock::now)
+        val tracker = BrowserSessionTracker(clock::elapsed, clock::now)
         tracker.handleUrl("example.com", "chrome")
         clock.rewindSeconds(3600)
 

@@ -1,5 +1,6 @@
 package net.activitywatch.android.watcher
 
+import android.os.SystemClock
 import org.threeten.bp.Duration
 import org.threeten.bp.Instant
 
@@ -21,9 +22,11 @@ internal data class CompletedBrowserSession(
 // Pure session/state-machine logic extracted out of WebWatcher so it can be unit-tested
 // (mobile/src/test) without an AccessibilityService or device/emulator.
 internal class BrowserSessionTracker(
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
     private val now: () -> Instant = { Instant.ofEpochMilli(System.currentTimeMillis()) }
 ) {
     private var lastUrlTimestamp: Instant? = null
+    private var lastUrlElapsed: Long = 0
     private var lastUrl: String? = null
     private var lastBrowser: String? = null
     private var lastWindowTitle: String? = null
@@ -41,6 +44,8 @@ internal class BrowserSessionTracker(
     fun handleUrl(newUrl: String?, newBrowser: String?): CompletedBrowserSession? {
         if (newUrl == lastUrl && newBrowser == lastBrowser) return null
 
+        val elapsed = elapsedRealtime()
+        val duration = Duration.ofMillis((elapsed - lastUrlElapsed).coerceAtLeast(0))
         val completed = lastUrl?.let { url ->
             lastBrowser?.let { browser ->
                 val start = lastUrlTimestamp!!
@@ -49,14 +54,14 @@ internal class BrowserSessionTracker(
                     browser = browser,
                     title = lastWindowTitle ?: "",
                     start = start,
-                    // Clock can step backward (NTP sync, manual change) between `start` and now;
-                    // don't report a negative duration in that case.
-                    duration = Duration.between(start, now()).coerceAtLeast(Duration.ZERO)
+                    duration = duration
                 )
             }
         }
 
-        lastUrlTimestamp = now()
+        // An uninterrupted browser visit keeps one timeline across clock corrections.
+        lastUrlTimestamp = completed?.let { it.start.plus(it.duration) } ?: now()
+        lastUrlElapsed = elapsed
         lastUrl = newUrl
         lastBrowser = newBrowser
         lastWindowTitle = null
@@ -72,13 +77,11 @@ internal class BrowserSessionTracker(
         val url = lastUrl ?: return null
         val browser = lastBrowser ?: return null
         val start = lastUrlTimestamp ?: return null
-        val now = now()
-        val duration = Duration.between(start, now)
-        // After a backward clock step the start lies in the future. Restart the segment
-        // from now, or checkpointing stays off for the size of the step.
-        if (duration.isNegative) lastUrlTimestamp = now
+        val elapsed = elapsedRealtime()
+        val duration = Duration.ofMillis((elapsed - lastUrlElapsed).coerceAtLeast(0))
         if (duration < BROWSER_SEGMENT_MAX_LENGTH) return null
-        lastUrlTimestamp = now
+        lastUrlTimestamp = start.plus(duration)
+        lastUrlElapsed = elapsed
         return CompletedBrowserSession(url, browser, lastWindowTitle ?: "", start, duration)
     }
 
