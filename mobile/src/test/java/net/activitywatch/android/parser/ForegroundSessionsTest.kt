@@ -8,7 +8,8 @@ import org.junit.Test
 class ForegroundSessionsTest {
     private val hour = 60 * 60 * 1000L
 
-    private fun event(type: Int, time: Long, pkg: String = "") = UsageEvent(type, time, pkg, "")
+    private fun event(type: Int, time: Long, pkg: String = "", cls: String = "") =
+        UsageEvent(type, time, pkg, cls)
 
     private fun parse(vararg events: UsageEvent) =
         parseForegroundSessions(events.toList()) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
@@ -142,5 +143,86 @@ class ForegroundSessionsTest {
             activity(UsageEvents.Event.ACTIVITY_PAUSED, 120_000L),
         )
         assertEquals(listOf(Triple("chat", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedWithoutPauseEndsTheSession() {
+        // Work-profile UsageEvents record only ACTIVITY_STOPPED when an app is closed
+        // (ActivityWatch/aw-android#475 export, 2026-12-20).
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "vk.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 60_000L, "vk", "vk.Main"),
+        )
+        assertEquals(listOf(Triple("vk", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedForAnotherAppIsIgnored() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 60_000L, "mail", "mail.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 65_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 90_000L, "mail", "mail.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 60_000L), Triple("mail", 60_000L, 90_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun stoppedForOneOfTwoActivitiesKeepsTheSessionOpen() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "chat", "chat.Conversation"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 40_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 60_000L, "chat", "chat.Conversation"),
+        )
+        assertEquals(listOf(Triple("chat", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedThenResumeOfTheSameClassSplitsRatherThanTruncates() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 10_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 30_000L, "chat", "chat.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 20_000L, 30_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun workProfileExportEndsSessionsAtStoppedNotAtTheNextResume() {
+        // Real ActivityWatch/aw-android#475 capture (2026-12-20, work profile user 10),
+        // milliseconds relative to 01:24:06.008Z. AW was left for the personal profile
+        // (PAUSED + STOPPED), then closed (STOPPED only); VK was closed (STOPPED only).
+        val t = 0L
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.DEVICE_STARTUP, t + 2_392L, "android"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 2_395L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, t + 70_908L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 71_188L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 137_632L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 202_836L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 205_231L, "com.vkontakte.android", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 271_223L, "com.vkontakte.android", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 274_085L, "net.activitywatch.android.debug", "MainActivity"),
+            ),
+            openSessionEnd = t + 278_472L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(
+                Triple("net.activitywatch.android.debug", t + 2_395L, t + 70_908L),
+                Triple("net.activitywatch.android.debug", t + 137_632L, t + 202_836L),
+                Triple("com.vkontakte.android", t + 205_231L, t + 271_223L),
+                Triple("net.activitywatch.android.debug", t + 274_085L, t + 278_472L),
+            ),
+            sessions,
+        )
     }
 }

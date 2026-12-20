@@ -193,6 +193,7 @@ class SessionParser(private val context: Context) {
         return when (event.eventType) {
             UsageEvents.Event.ACTIVITY_RESUMED, // Also covers MOVE_TO_FOREGROUND (same value)
             UsageEvents.Event.ACTIVITY_PAUSED, // Also covers MOVE_TO_BACKGROUND (same value)
+            UsageEvents.Event.ACTIVITY_STOPPED,
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
             UsageEvents.Event.DEVICE_SHUTDOWN -> true
             else -> false
@@ -328,10 +329,15 @@ internal fun parseForegroundSessions(
     // activity) share an entry, so the first one's PAUSE ends the session. That is
     // the same as before this set existed. If an activity's PAUSE never arrives,
     // its stale entry keeps the session open only until another app resumes or the
-    // screen turns off, which still close it unconditionally. ACTIVITY_STOPPED is
-    // deliberately not used to clear entries. Android stops the old activity after
-    // the new one resumes, so a STOPPED for an older instance of a class would
-    // close a session that a newer instance of the same class has just opened.
+    // screen turns off, which still close it unconditionally.
+    //
+    // ACTIVITY_STOPPED clears entries the same way PAUSED does. Work-profile
+    // UsageEvents on Android 15 often record only STOPPED when an app is closed or
+    // left for a personal-profile app (ActivityWatch/aw-android#475, 2026-12-20
+    // export), so ignoring it extended the session to the next resume or screen-off.
+    // Android stops an old activity before resuming a new instance of the same
+    // class, so the ordered events still close the old session and reopen a new one
+    // rather than truncating it.
     val resumedActivities = mutableSetOf<String>()
 
     fun closeSession(sessionEnd: Long) {
@@ -373,9 +379,10 @@ internal fun parseForegroundSessions(
                 openStart = event.timeStamp
                 resumedActivities.add(event.className)
             }
-            UsageEvents.Event.ACTIVITY_PAUSED -> {
-                // Only the currently-foreground app's PAUSE ends the session; stale/out-of-order
-                // PAUSEs for other apps are ignored.
+            UsageEvents.Event.ACTIVITY_PAUSED,
+            UsageEvents.Event.ACTIVITY_STOPPED -> {
+                // Only the currently-foreground app's PAUSE/STOPPED ends the session;
+                // stale/out-of-order events for other apps are ignored.
                 if (openPackage == event.packageName) {
                     resumedActivities.remove(event.className)
                     if (resumedActivities.isEmpty()) closeSession(event.timeStamp)
