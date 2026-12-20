@@ -328,4 +328,29 @@ class ForegroundSessionsTest {
         ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
         assertEquals(listOf(Triple("chat", 10_200L, 600_000L)), sessions)
     }
+
+    @Test
+    fun aDiscardedStoppedDoesNotAffectALaterVisit() {
+        val later = 3_600_000L
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 15_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 18_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 18_300L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, later, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, later + 8_000L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 2 * later,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(
+                Triple("chat", 0L, 10_000L),
+                Triple("chat", 15_000L, 18_000L),
+                Triple("chat", later, later + 8_000L),
+            ),
+            sessions,
+        )
+    }
 }

@@ -417,9 +417,10 @@ internal fun parseForegroundSessions(
                 if (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED) {
                     awaitingStop.add(activity)
                 } else {
+                    // Any STOPPED settles the debt, or it would arm a window on a later visit.
+                    awaitingStop.remove(activity)
                     val until = staleStopUntil.remove(activity)
                     if (until != null && event.timeStamp <= until) continue
-                    awaitingStop.remove(activity)
                 }
                 // Only the currently-foreground app's PAUSE/STOPPED ends the session;
                 // stale/out-of-order events for other apps are ignored.
