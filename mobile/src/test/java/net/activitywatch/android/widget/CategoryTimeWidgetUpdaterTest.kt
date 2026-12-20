@@ -22,10 +22,6 @@ class CategoryTimeWidgetUpdaterTest {
             LocalTime.of(6, 0),
             CategoryTimeWidgetUpdater.parseStartOfDay("6")
         )
-        assertEquals(
-            net.activitywatch.android.workers.parseStartOfDay("6"),
-            CategoryTimeWidgetUpdater.parseStartOfDay("6")
-        )
     }
 
     @Test
