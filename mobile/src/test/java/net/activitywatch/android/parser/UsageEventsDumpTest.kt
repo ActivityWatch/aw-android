@@ -68,6 +68,28 @@ class UsageEventsDumpTest {
     }
 
     @Test
+    fun writeDumpFileExpiresOnlyOldSharedFiles() {
+        val dir = File.createTempFile("aw-dump", "dir").apply {
+            delete()
+            mkdirs()
+        }
+        val now = System.currentTimeMillis()
+        try {
+            val old = File(dir, "aw-usage-events-old.txt").apply {
+                writeText("old")
+                setLastModified(now - 25 * 60 * 60 * 1000L)
+            }
+            val recent = File(dir, "aw-usage-events-recent.txt").apply { writeText("recent") }
+            val file = writeUsageEventsDumpFile(dir, "new", now)
+            assertFalse(old.exists())
+            assertEquals("recent", recent.readText())
+            assertEquals("new", file.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun writeDumpFileUsesCaptureTimestamp() {
         val dir = File.createTempFile("aw-dump", "dir").apply {
             delete()

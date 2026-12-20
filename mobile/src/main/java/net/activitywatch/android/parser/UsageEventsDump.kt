@@ -3,8 +3,10 @@ package net.activitywatch.android.parser
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.os.Build
+import net.activitywatch.android.fragments.SHARED_EXPORT_MAX_AGE_MS
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -25,6 +27,8 @@ data class UsageIntervalDumpRow(
     val lastTimeUsed: Long,
     val totalTimeVisible: Long,
     val totalTimeInForeground: Long,
+    val bucketStartMs: Long = 0,
+    val bucketEndMs: Long = 0,
 )
 
 data class UsageEventsDumpSnapshot(
@@ -63,7 +67,7 @@ fun collectUsageEventsDump(
     usageAccessAllowed: Boolean,
 ): UsageEventsDumpSnapshot {
     val windowStart = nowMs - windowMs
-    val events = mutableListOf<UsageEventDumpRow>()
+    val events = ArrayDeque<UsageEventDumpRow>(USAGE_EVENTS_DUMP_MAX_EVENTS)
     var truncated = false
     if (usageAccessAllowed) {
         val usageEvents = usm.queryEvents(windowStart, nowMs)
@@ -72,7 +76,7 @@ fun collectUsageEventsDump(
             usageEvents.getNextEvent(event)
             if (events.size >= USAGE_EVENTS_DUMP_MAX_EVENTS) {
                 truncated = true
-                break
+                events.removeFirst()
             }
             events.add(
                 UsageEventDumpRow(
@@ -90,6 +94,7 @@ fun collectUsageEventsDump(
         for (stats in usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, windowStart, nowMs)) {
             val lastVisible = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) stats.lastTimeVisible else stats.lastTimeUsed
             val totalVisible = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) stats.totalTimeVisible else stats.totalTimeInForeground
+            if (maxOf(lastVisible, stats.lastTimeUsed) < windowStart) continue
             intervalStats.add(
                 UsageIntervalDumpRow(
                     packageName = stats.packageName ?: "",
@@ -97,6 +102,8 @@ fun collectUsageEventsDump(
                     lastTimeUsed = stats.lastTimeUsed,
                     totalTimeVisible = totalVisible,
                     totalTimeInForeground = stats.totalTimeInForeground,
+                    bucketStartMs = stats.firstTimeStamp,
+                    bucketEndMs = stats.lastTimeStamp,
                 ),
             )
         }
@@ -109,7 +116,7 @@ fun collectUsageEventsDump(
         sdkInt = sdkInt,
         userHandle = userHandle,
         usageAccessAllowed = usageAccessAllowed,
-        events = events,
+        events = events.toList(),
         intervalStats = intervalStats,
         eventsTruncated = truncated,
     )
@@ -137,13 +144,15 @@ fun formatUsageEventsDump(snapshot: UsageEventsDumpSnapshot): String {
         }
     }
     lines += ""
-    lines += "interval_stats:"
+    lines += "interval_stats (recent packages; totals cover whole buckets, not the event window):"
     if (snapshot.intervalStats.isEmpty()) {
         lines += "(none)"
     } else {
         for (row in snapshot.intervalStats) {
             lines += listOf(
                 row.packageName,
+                "bucketStart=${ts(row.bucketStartMs)}",
+                "bucketEnd=${ts(row.bucketEndMs)}",
                 "lastVisible=${ts(row.lastTimeVisible)}",
                 "lastUsed=${ts(row.lastTimeUsed)}",
                 "totalVisibleMs=${row.totalTimeVisible}",
@@ -158,6 +167,9 @@ fun formatUsageEventsDump(snapshot: UsageEventsDumpSnapshot): String {
 fun writeUsageEventsDumpFile(dir: File, text: String, capturedAtMs: Long): File {
     if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) {
         throw IllegalStateException("could not create ${dir.path}")
+    }
+    dir.listFiles()?.forEach { old ->
+        if (capturedAtMs - old.lastModified() > SHARED_EXPORT_MAX_AGE_MS) old.deleteRecursively()
     }
     val file = File(dir, "aw-usage-events-$capturedAtMs.txt")
     file.writeText(text)

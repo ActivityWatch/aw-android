@@ -30,7 +30,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.navigation.NavigationView
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.activitywatch.android.databinding.ActivityMainBinding
 import net.activitywatch.android.fragments.NativeAction
 import net.activitywatch.android.fragments.TestFragment
@@ -174,30 +177,35 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
     }
 
     private fun shareUsageEventsDump() {
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val now = System.currentTimeMillis()
-        val snapshot = collectUsageEventsDump(
-            usm = usm,
-            nowMs = now,
-            sdkInt = Build.VERSION.SDK_INT,
-            userHandle = Process.myUserHandle().toString(),
-            usageAccessAllowed = UsageStatsWatcher.isUsageAllowed(this),
-        )
-        val text = formatUsageEventsDump(snapshot)
-        try {
-            val dir = File(cacheDir, SHARED_EXPORTS_DIR)
-            val file = writeUsageEventsDumpFile(dir, text, now)
-            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, getString(R.string.export_usage_events_subject))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        lifecycleScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+                    val now = System.currentTimeMillis()
+                    val snapshot = collectUsageEventsDump(
+                        usm = usm,
+                        nowMs = now,
+                        sdkInt = Build.VERSION.SDK_INT,
+                        userHandle = Process.myUserHandle().toString(),
+                        usageAccessAllowed = UsageStatsWatcher.isUsageAllowed(this@MainActivity),
+                    )
+                    val dir = File(cacheDir, SHARED_EXPORTS_DIR)
+                    writeUsageEventsDumpFile(dir, formatUsageEventsDump(snapshot), now)
+                }
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.provider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, getString(R.string.export_usage_events_subject))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, getString(R.string.export_usage_events)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "usage-event export failed", e)
+                Toast.makeText(this@MainActivity, R.string.export_usage_events_failed, Toast.LENGTH_LONG).show()
             }
-            startActivity(Intent.createChooser(intent, getString(R.string.export_usage_events)))
-        } catch (e: Exception) {
-            Log.e(TAG, "usage-event export failed", e)
-            Toast.makeText(this, R.string.export_usage_events_failed, Toast.LENGTH_LONG).show()
         }
     }
 
