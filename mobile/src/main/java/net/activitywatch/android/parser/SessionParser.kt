@@ -357,7 +357,7 @@ internal fun parseForegroundSessions(
     val resumedActivities = mutableSetOf<String>()
     // Activities that paused and have not stopped yet.
     val awaitingStop = mutableSetOf<Pair<String, String>>()
-    // Until when a STOPPED for this activity is taken to be an older instance's.
+    // Until when every STOPPED for this activity is taken to be an older instance's.
     val staleStopUntil = mutableMapOf<Pair<String, String>, Long>()
 
     fun closeSession(sessionEnd: Long) {
@@ -419,7 +419,8 @@ internal fun parseForegroundSessions(
                 } else {
                     // Any STOPPED settles the debt, or it would arm a window on a later visit.
                     awaitingStop.remove(activity)
-                    val until = staleStopUntil.remove(activity)
+                    // The window is not used up by one STOPPED: quick relaunches owe several.
+                    val until = staleStopUntil[activity]
                     if (until != null && event.timeStamp <= until) continue
                 }
                 // Only the currently-foreground app's PAUSE/STOPPED ends the session;
