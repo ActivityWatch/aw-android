@@ -263,4 +263,69 @@ class ForegroundSessionsTest {
             sessions,
         )
     }
+
+    @Test
+    fun lateStoppedOfAPausedInstanceDoesNotCloseARelaunchOfTheSameClass() {
+        // Android order for a relaunch: old PAUSED, new RESUMED, old STOPPED.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 10_200L, 600_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStoppedAfterASecondResumeWithoutPauseKeepsTheSessionOpen() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_400L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 0L, 600_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedOnlyCloseLongAfterAResumeFromPauseStillEndsTheSession() {
+        // A dialog can pause and resume one instance without ever stopping it. A later
+        // STOPPED-only close is real and must not be mistaken for an older instance's.
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 15_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 75_000L, "chat", "chat.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 15_000L, 75_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayFromARelaunchUsesThePauseBeforeTheStoredStart() {
+        // Ingest replays from the stored session start (10_200). The old instance's PAUSE
+        // is just before it, and its STOPPED must still be recognised as stale.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+            storedSessionStart = 10_200L,
+            sessionsSince = 10_200L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 10_200L, 600_000L)), sessions)
+    }
 }
