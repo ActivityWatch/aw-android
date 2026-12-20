@@ -538,5 +538,75 @@ class SanitizedHostnameMigrationTest {
             sync.deleteRecursively()
         }
     }
-}
 
+    // ActivityWatch/aw-android#68: a work profile (user 10) that synced before the
+    // per-user suffix shares `pixel_8/` with the main profile. Moving to
+    // `pixel_8-user-10` must take only its own device folder.
+    @Test
+    fun migrate_profileSuffixMovesOnlyThisProfilesDeviceFolder() {
+        val root = File.createTempFile("aw-sync-profile", null)
+        assertTrue(root.delete())
+        assertTrue(root.mkdirs())
+        try {
+            val mainDb = File(root, "pixel_8/main-id/test.db")
+            val workDb = File(root, "pixel_8/work-id/test.db")
+            assertTrue(mainDb.parentFile?.mkdirs() == true)
+            assertTrue(workDb.parentFile?.mkdirs() == true)
+            mainDb.writeText("main")
+            workDb.writeText("work")
+
+            val result =
+                SanitizedHostnameMigration.migrateSyncFolders(
+                    syncDir = root,
+                    currentHostname = "pixel_8-user-10",
+                    legacyHostnames = profileLegacyHostnames("pixel_8", "pixel_8-user-10", emptyList()),
+                    localDeviceId = "work-id",
+                )
+
+            assertEquals(0, result.failed)
+            assertEquals("main", mainDb.readText())
+            assertEquals("work", File(root, "pixel_8-user-10/work-id/test.db").readText())
+            assertFalse(workDb.exists())
+
+            // The main profile's own migration leaves the work profile's folder alone.
+            SanitizedHostnameMigration.migrateSyncFolders(
+                syncDir = root,
+                currentHostname = "pixel_8",
+                legacyHostnames = SanitizedHostnameMigration.legacyHostnames("pixel_8", "Pixel 8", "Pixel 8"),
+                localDeviceId = "main-id",
+            )
+            assertEquals("main", mainDb.readText())
+            assertEquals("work", File(root, "pixel_8-user-10/work-id/test.db").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // Work-profile-only install: no main-profile folder, so the whole hostname dir
+    // is this profile's and is renamed.
+    @Test
+    fun migrate_profileSuffixRenamesWorkProfileOnlyFolder() {
+        val root = File.createTempFile("aw-sync-profile-only", null)
+        assertTrue(root.delete())
+        assertTrue(root.mkdirs())
+        try {
+            val workDb = File(root, "pixel_8/work-id/test.db")
+            assertTrue(workDb.parentFile?.mkdirs() == true)
+            workDb.writeText("work")
+
+            val result =
+                SanitizedHostnameMigration.migrateSyncFolders(
+                    syncDir = root,
+                    currentHostname = "pixel_8-user-10",
+                    legacyHostnames = profileLegacyHostnames("pixel_8", "pixel_8-user-10", emptyList()),
+                    localDeviceId = "work-id",
+                )
+
+            assertEquals(0, result.failed)
+            assertEquals("work", File(root, "pixel_8-user-10/work-id/test.db").readText())
+            assertFalse(File(root, "pixel_8").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

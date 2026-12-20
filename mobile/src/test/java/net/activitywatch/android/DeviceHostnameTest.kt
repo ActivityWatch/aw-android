@@ -45,4 +45,44 @@ class DeviceHostnameTest {
         val legacy = SanitizedHostnameMigration.legacyHostnames("cepheus", "小米手机", "MI 9")
         assertTrue("unknown" in legacy)
     }
+
+    // ActivityWatch/aw-android#68: profiles on one phone share the device name but
+    // must not share a sync identity.
+    @Test
+    fun profileScopedHostname_keepsUserZeroAndSuffixesOtherUsers() {
+        assertEquals("pixel_8", profileScopedHostname("pixel_8", 0))
+        assertEquals("pixel_8-user-10", profileScopedHostname("pixel_8", 10))
+        assertEquals("pixel_8-user-11", profileScopedHostname("pixel_8", 11))
+        assertEquals(
+            profileScopedHostname("pixel_8", 10),
+            sanitizeDeviceHostname(profileScopedHostname("pixel_8", 10)),
+        )
+    }
+
+    @Test
+    fun profileScopedHostname_leavesUnknownSentinelUnsuffixed() {
+        assertEquals("unknown", profileScopedHostname("unknown", 10))
+    }
+
+    @Test
+    fun androidUserIdForUid_dividesByPerUserRange() {
+        assertEquals(0, androidUserIdForUid(10_123))
+        assertEquals(10, androidUserIdForUid(1_010_123))
+    }
+
+    @Test
+    fun profileLegacyHostnames_listsUnsuffixedBaseForNonPrimaryUser() {
+        assertEquals(
+            listOf("pixel_8", "Pixel 8", "unknown"),
+            profileLegacyHostnames("pixel_8", "pixel_8-user-10", listOf("Pixel 8", "unknown")),
+        )
+    }
+
+    @Test
+    fun profileLegacyHostnames_unchangedForUserZero() {
+        assertEquals(
+            listOf("Pixel 8", "unknown"),
+            profileLegacyHostnames("pixel_8", "pixel_8", listOf("Pixel 8", "unknown")),
+        )
+    }
 }
