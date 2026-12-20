@@ -196,6 +196,44 @@ class ForegroundSessionsTest {
     }
 
     @Test
+    fun lateStoppedOfAnEarlierActivityDoesNotCloseTheLiveSession() {
+        // P1-1 from the old heuristic: a lifecycle event for the old activity must not
+        // truncate the session of the activity that just resumed.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 29_900L, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "vk", "Chat"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 30_300L, "vk", "Main"),
+            ),
+            openSessionEnd = 3_600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("vk", 0L, 29_900L), Triple("vk", 30_000L, 3_600_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayFromStoredSessionStartKeepsTheStoppedClose() {
+        // P1-2 from the old heuristic: the close is a real event, so replaying the raw
+        // history from the stored session start reproduces the same split.
+        val raw = listOf(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 300_000L, "vk", "Main"),
+        )
+        val replay = parseForegroundSessions(
+            raw + event(UsageEvents.Event.ACTIVITY_RESUMED, 1_200_000L, "vk", "Main"),
+            openSessionEnd = 3_600_000L,
+            storedSessionStart = 0L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("vk", 0L, 300_000L), Triple("vk", 1_200_000L, 3_600_000L)),
+            replay,
+        )
+    }
+
+    @Test
     fun workProfileExportEndsSessionsAtStoppedNotAtTheNextResume() {
         // Real ActivityWatch/aw-android#475 capture (2026-12-20, work profile user 10),
         // milliseconds relative to 01:24:06.008Z. AW was left for the personal profile
