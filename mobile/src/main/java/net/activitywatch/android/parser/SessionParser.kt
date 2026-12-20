@@ -320,8 +320,8 @@ internal const val LIFECYCLE_LOOKBACK = 60_000L
  * still open). That session is capped at the maximum duration instead of being dropped:
  * dropping it would leave its earlier, shorter stored value in place for good.
  *
- * Events before [sessionsSince] never open or close a session. They only record which
- * activities have paused and still owe a STOPPED.
+ * Events before [sessionsSince] never open or close a session. They are only the context
+ * [withoutStaleStops] needs.
  */
 internal fun parseForegroundSessions(
     events: List<UsageEvent>,
@@ -350,15 +350,8 @@ internal fun parseForegroundSessions(
     // UsageEvents on Android 15 often record only STOPPED when an app is closed or
     // left for a personal-profile app (ActivityWatch/aw-android#475, 2026-12-20
     // export), so ignoring it extended the session to the next resume or screen-off.
-    //
-    // The exception is a STOPPED owed by an older instance. Android orders a relaunch
-    // as old PAUSE, new RESUME, old STOPPED, so that late STOPPED must not end the new
-    // instance's session.
+    // A STOPPED left over from an older instance is removed first, by [withoutStaleStops].
     val resumedActivities = mutableSetOf<String>()
-    // Activities that paused and have not stopped yet.
-    val awaitingStop = mutableSetOf<Pair<String, String>>()
-    // Until when every STOPPED for this activity is taken to be an older instance's.
-    val staleStopUntil = mutableMapOf<Pair<String, String>, Long>()
 
     fun closeSession(sessionEnd: Long) {
         val pkg = openPackage ?: return
@@ -383,22 +376,10 @@ internal fun parseForegroundSessions(
         }
     }
 
-    for (event in events) {
-        val activity = event.packageName to event.className
-        if (event.timeStamp < sessionsSince) {
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_PAUSED -> awaitingStop.add(activity)
-                UsageEvents.Event.ACTIVITY_STOPPED -> awaitingStop.remove(activity)
-            }
-            continue
-        }
+    for (event in withoutStaleStops(events)) {
+        if (event.timeStamp < sessionsSince) continue
         when (event.eventType) {
             UsageEvents.Event.ACTIVITY_RESUMED -> {
-                val alreadyResumed =
-                    openPackage == event.packageName && event.className in resumedActivities
-                if (awaitingStop.remove(activity) || alreadyResumed) {
-                    staleStopUntil[activity] = event.timeStamp + STALE_STOP_WINDOW
-                }
                 // Same app re-resumed without an intervening PAUSE: keep the original session
                 // open (earliest start) rather than restarting it.
                 if (openPackage == event.packageName) {
@@ -414,15 +395,6 @@ internal fun parseForegroundSessions(
             }
             UsageEvents.Event.ACTIVITY_PAUSED,
             UsageEvents.Event.ACTIVITY_STOPPED -> {
-                if (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED) {
-                    awaitingStop.add(activity)
-                } else {
-                    // Any STOPPED settles the debt, or it would arm a window on a later visit.
-                    awaitingStop.remove(activity)
-                    // The window is not used up by one STOPPED: quick relaunches owe several.
-                    val until = staleStopUntil[activity]
-                    if (until != null && event.timeStamp <= until) continue
-                }
                 // Only the currently-foreground app's PAUSE/STOPPED ends the session;
                 // stale/out-of-order events for other apps are ignored.
                 if (openPackage == event.packageName) {
@@ -442,4 +414,58 @@ internal fun parseForegroundSessions(
     }
 
     return sessions
+}
+
+/**
+ * Removes each STOPPED that belongs to an older instance of an activity. Android orders a
+ * relaunch as old PAUSE, new RESUME, old STOPPED, and events identify activities only by
+ * class, so that late STOPPED would otherwise end the new instance's session.
+ *
+ * It sees the whole list, including the lookback before the first session, so an ingest
+ * replay and a full parse agree.
+ */
+private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
+    // Activities of [frontPackage] that have resumed and not yet paused or stopped.
+    var frontPackage = ""
+    val resumed = mutableSetOf<String>()
+    // Activities that paused and have not stopped yet.
+    val awaitingStop = mutableSetOf<Pair<String, String>>()
+    // Until when every STOPPED for an activity is taken to be an older instance's. One
+    // STOPPED does not use it up: quick relaunches owe several.
+    val staleStopUntil = mutableMapOf<Pair<String, String>, Long>()
+
+    return events.filter { event ->
+        val activity = event.packageName to event.className
+        when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED -> {
+                if (event.packageName != frontPackage) {
+                    frontPackage = event.packageName
+                    resumed.clear()
+                }
+                val alreadyResumed = !resumed.add(event.className)
+                if (awaitingStop.remove(activity) || alreadyResumed) {
+                    staleStopUntil[activity] = event.timeStamp + STALE_STOP_WINDOW
+                }
+                true
+            }
+            UsageEvents.Event.ACTIVITY_PAUSED -> {
+                awaitingStop.add(activity)
+                if (event.packageName == frontPackage) resumed.remove(event.className)
+                true
+            }
+            UsageEvents.Event.ACTIVITY_STOPPED -> {
+                awaitingStop.remove(activity)
+                val until = staleStopUntil[activity]
+                val stale = until != null && event.timeStamp <= until
+                if (!stale && event.packageName == frontPackage) resumed.remove(event.className)
+                !stale
+            }
+            UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+            UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                resumed.clear()
+                true
+            }
+            else -> true
+        }
+    }
 }

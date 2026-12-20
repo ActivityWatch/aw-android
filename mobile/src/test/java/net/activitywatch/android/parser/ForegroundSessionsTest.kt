@@ -377,4 +377,24 @@ class ForegroundSessionsTest {
             sessions,
         )
     }
+
+    @Test
+    fun replayAfterTwoQuickRelaunchesMatchesAFullParse() {
+        // The window armed before the stored start must survive into the replay.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 12_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_300L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 12_500L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_700L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+            storedSessionStart = 12_500L,
+            sessionsSince = 12_500L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 12_500L, 600_000L)), sessions)
+    }
 }
