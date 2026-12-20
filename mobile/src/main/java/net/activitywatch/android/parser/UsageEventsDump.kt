@@ -169,7 +169,9 @@ fun writeUsageEventsDumpFile(dir: File, text: String, capturedAtMs: Long): File 
         throw IllegalStateException("could not create ${dir.path}")
     }
     dir.listFiles()?.forEach { old ->
-        if (capturedAtMs - old.lastModified() > SHARED_EXPORT_MAX_AGE_MS) old.deleteRecursively()
+        if (old.isFile && old.name.startsWith("aw-usage-events-") &&
+            capturedAtMs - old.lastModified() > SHARED_EXPORT_MAX_AGE_MS
+        ) old.delete()
     }
     val file = File(dir, "aw-usage-events-$capturedAtMs.txt")
     file.writeText(text)

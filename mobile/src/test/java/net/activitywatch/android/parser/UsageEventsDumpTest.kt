@@ -80,9 +80,14 @@ class UsageEventsDumpTest {
                 setLastModified(now - 25 * 60 * 60 * 1000L)
             }
             val recent = File(dir, "aw-usage-events-recent.txt").apply { writeText("recent") }
+            val otherExport = File(dir, "dashboard-export.json").apply {
+                writeText("other export")
+                setLastModified(now - 25 * 60 * 60 * 1000L)
+            }
             val file = writeUsageEventsDumpFile(dir, "new", now)
             assertFalse(old.exists())
             assertEquals("recent", recent.readText())
+            assertEquals("other export", otherExport.readText())
             assertEquals("new", file.readText())
         } finally {
             dir.deleteRecursively()
