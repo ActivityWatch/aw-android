@@ -428,14 +428,15 @@ private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
     // Activities of [frontPackage] that have resumed and not yet paused or stopped.
     var frontPackage = ""
     val resumed = mutableSetOf<String>()
-    // Activities that paused and have not stopped yet.
-    val awaitingStop = mutableSetOf<Pair<String, String>>()
-    // Until when every STOPPED for an activity is taken to be an older instance's. One
-    // STOPPED does not use it up: quick relaunches owe several.
-    val staleStopUntil = mutableMapOf<Pair<String, String>, Long>()
+    // When each activity last paused, while that pause still lacks its STOPPED.
+    val pausedAt = mutableMapOf<Pair<String, String>, Long>()
+    // STOPPEDs that older instances still owe, and until when they can arrive.
+    val owedStops = mutableMapOf<Pair<String, String>, Int>()
+    val owedUntil = mutableMapOf<Pair<String, String>, Long>()
 
     return events.filter { event ->
         val activity = event.packageName to event.className
+        val stopOwed = event.timeStamp <= (owedUntil[activity] ?: Long.MIN_VALUE)
         when (event.eventType) {
             UsageEvents.Event.ACTIVITY_RESUMED -> {
                 if (event.packageName != frontPackage) {
@@ -443,21 +444,31 @@ private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
                     resumed.clear()
                 }
                 val alreadyResumed = !resumed.add(event.className)
-                if (awaitingStop.remove(activity) || alreadyResumed) {
-                    staleStopUntil[activity] = event.timeStamp + STALE_STOP_WINDOW
+                // An older instance pauses just before the new one resumes. An earlier
+                // pause is this activity's own history, not a second instance.
+                val justPaused = pausedAt.remove(activity)
+                    ?.let { event.timeStamp - it <= STALE_STOP_WINDOW } == true
+                if (justPaused || alreadyResumed) {
+                    val carried = if (stopOwed) owedStops[activity] ?: 0 else 0
+                    owedStops[activity] = carried + 1
+                    owedUntil[activity] = event.timeStamp + STALE_STOP_WINDOW
                 }
                 true
             }
             UsageEvents.Event.ACTIVITY_PAUSED -> {
-                awaitingStop.add(activity)
+                pausedAt[activity] = event.timeStamp
                 if (event.packageName == frontPackage) resumed.remove(event.className)
                 true
             }
             UsageEvents.Event.ACTIVITY_STOPPED -> {
-                awaitingStop.remove(activity)
-                val until = staleStopUntil[activity]
-                val stale = until != null && event.timeStamp <= until
-                if (!stale && event.packageName == frontPackage) resumed.remove(event.className)
+                val owed = owedStops[activity] ?: 0
+                val stale = stopOwed && owed > 0
+                if (stale) {
+                    owedStops[activity] = owed - 1
+                } else {
+                    pausedAt.remove(activity)
+                    if (event.packageName == frontPackage) resumed.remove(event.className)
+                }
                 !stale
             }
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,

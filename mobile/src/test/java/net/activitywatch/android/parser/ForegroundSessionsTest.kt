@@ -397,4 +397,22 @@ class ForegroundSessionsTest {
         ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
         assertEquals(listOf(Triple("chat", 12_500L, 600_000L)), sessions)
     }
+
+    @Test
+    fun aRealCloseAfterTheOldStopArrivedIsHonoured() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 20_000L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 10_200L, 20_000L)),
+            sessions,
+        )
+    }
 }
