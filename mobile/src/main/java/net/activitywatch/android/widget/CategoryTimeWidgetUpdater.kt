@@ -19,6 +19,7 @@ import net.activitywatch.android.R
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.utils.logicalDate
 import net.activitywatch.android.utils.logicalDayWindow
+import net.activitywatch.android.utils.parseStartOfDay as parseStartOfDaySetting
 import com.jakewharton.threetenabp.AndroidThreeTen
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,7 +48,6 @@ private val FALLBACK_ACCENT_COLORS = intArrayOf(
  */
 object CategoryTimeWidgetUpdater {
 
-    private val DEFAULT_START_OF_DAY = LocalTime.of(4, 0)  // matches aw-webui default "04:00"
 
     // App row IDs
     private val appRowIds = intArrayOf(
@@ -379,25 +379,10 @@ object CategoryTimeWidgetUpdater {
 
         /**
          * Parse the datastore's startOfDay JSON value into a LocalTime.
-         * Native settings return null (unset) or a quoted string like "04:00" or "04:30".
+         * Delegates to the shared parser so the widget and NotifyWorker use the same boundary.
          */
-        internal fun parseStartOfDay(response: String): LocalTime {
-            val v = response.trim()
-            return when {
-                v == "null" -> DEFAULT_START_OF_DAY
-                v.startsWith("\"") -> {
-                    val parts = v.trim('"').split(":")
-                    val hour = parts.getOrNull(0)?.toIntOrNull() ?: return DEFAULT_START_OF_DAY
-                    val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                    try {
-                        LocalTime.of(hour, minute)
-                    } catch (e: Exception) {
-                        DEFAULT_START_OF_DAY
-                    }
-                }
-                else -> DEFAULT_START_OF_DAY
-            }
-        }
+        internal fun parseStartOfDay(response: String): LocalTime =
+            parseStartOfDaySetting(response)
 
         /**
          * Query today's category times, using the same day boundary as aw-webui.

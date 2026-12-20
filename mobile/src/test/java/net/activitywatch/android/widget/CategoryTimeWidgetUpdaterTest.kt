@@ -17,9 +17,22 @@ class CategoryTimeWidgetUpdaterTest {
     }
 
     @Test
+    fun parseStartOfDay_handlesLegacyBareIntegerHour() {
+        assertEquals(
+            LocalTime.of(6, 0),
+            CategoryTimeWidgetUpdater.parseStartOfDay("6")
+        )
+        assertEquals(
+            net.activitywatch.android.workers.parseStartOfDay("6"),
+            CategoryTimeWidgetUpdater.parseStartOfDay("6")
+        )
+    }
+
+    @Test
     fun parseStartOfDay_fallsBackForMissingOrInvalidSetting() {
-        assertEquals(LocalTime.of(4, 0), CategoryTimeWidgetUpdater.parseStartOfDay("null"))
-        assertEquals(LocalTime.of(4, 0), CategoryTimeWidgetUpdater.parseStartOfDay("\"99:00\""))
+        for (setting in listOf("null", "\"99:00\"", "\"06:60\"", "\"06:xx\"", "\"06:30:00\"")) {
+            assertEquals(setting, LocalTime.of(4, 0), CategoryTimeWidgetUpdater.parseStartOfDay(setting))
+        }
     }
 
     private fun catEvent(duration: Double, vararg category: String): String {

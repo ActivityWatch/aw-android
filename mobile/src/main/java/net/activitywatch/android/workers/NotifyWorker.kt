@@ -18,6 +18,7 @@ import net.activitywatch.android.R
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.utils.logicalDate
 import net.activitywatch.android.utils.logicalDayWindow
+import net.activitywatch.android.utils.parseStartOfDay as parseStartOfDaySetting
 import net.activitywatch.android.watcher.SessionEventWatcher
 import net.activitywatch.android.watcher.UsageStatsWatcher
 import org.json.JSONArray
@@ -33,7 +34,6 @@ import org.threeten.bp.format.DateTimeParseException
 private const val TAG = "NotifyWorker"
 private const val CHANNEL_ID = "aw_notify_channel"
 private const val PREFS_NAME = "aw_notify_prefs"
-private val DEFAULT_START_OF_DAY = LocalTime.of(4, 0)
 
 // PendingIntent identity ignores extras and Intent launch flags, so a request code
 // shared with another MainActivity PendingIntent resolves to that existing instance
@@ -141,18 +141,8 @@ internal fun notifyOptInMigrationValue(current: String, isUpgrade: Boolean): Str
 internal fun notifyOptInIsUpgrade(installTimesShowUpgrade: Boolean, existingData: Boolean): Boolean =
     installTimesShowUpgrade || existingData
 
-internal fun parseStartOfDay(response: String): LocalTime {
-    val value = response.trim()
-    val parts = if (value.startsWith('"') && value.endsWith('"')) {
-        value.removeSurrounding("\"").split(':')
-    } else {
-        listOf(value) // Legacy integer hour
-    }
-    if (parts.size > 2) return DEFAULT_START_OF_DAY
-    val hour = parts[0].toIntOrNull() ?: return DEFAULT_START_OF_DAY
-    val minute = if (parts.size == 2) parts[1].toIntOrNull() ?: return DEFAULT_START_OF_DAY else 0
-    return if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute) else DEFAULT_START_OF_DAY
-}
+internal fun parseStartOfDay(response: String): LocalTime =
+    parseStartOfDaySetting(response)
 
 // Include thresholds in the pref key so state resets when configuration changes.
 // A lowered threshold mid-day would otherwise be silently skipped because the old

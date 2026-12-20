@@ -5,6 +5,26 @@ import org.threeten.bp.LocalTime
 import org.threeten.bp.ZoneId
 import org.threeten.bp.ZonedDateTime
 
+internal val DEFAULT_START_OF_DAY: LocalTime = LocalTime.of(4, 0) // matches aw-webui default "04:00"
+
+/**
+ * Parse the datastore's startOfDay JSON value into a [LocalTime].
+ * Accepts quoted "HH:MM" / "HH" strings as well as legacy bare integer hours (e.g. `6`),
+ * falling back to [DEFAULT_START_OF_DAY] when unset or invalid.
+ */
+internal fun parseStartOfDay(response: String): LocalTime {
+    val value = response.trim()
+    val parts = if (value.startsWith('"') && value.endsWith('"')) {
+        value.removeSurrounding("\"").split(':')
+    } else {
+        listOf(value) // Legacy integer hour
+    }
+    if (parts.size > 2) return DEFAULT_START_OF_DAY
+    val hour = parts[0].toIntOrNull() ?: return DEFAULT_START_OF_DAY
+    val minute = if (parts.size == 2) parts[1].toIntOrNull() ?: return DEFAULT_START_OF_DAY else 0
+    return if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute) else DEFAULT_START_OF_DAY
+}
+
 /** The logical day [now] belongs to, using the same resolved boundary as [logicalDayWindow]. */
 internal fun logicalDate(now: ZonedDateTime, startOfDay: LocalTime): LocalDate {
     val date = now.toLocalDate()
