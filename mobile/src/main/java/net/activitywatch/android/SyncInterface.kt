@@ -741,13 +741,10 @@ class SyncInterface(context: Context) {
     }
 
     private fun deleteStaleSafHostnameDirs(safDir: DocumentFile, mirroredHostnameDir: DocumentFile) {
-        val current = getDeviceName()
-        val legacy =
-            SanitizedHostnameMigration.legacyHostnames(
-                current,
-                rawDeviceName(appContext),
-                android.os.Build.MODEL,
-            )
+        // Same list the folder migration uses, so a non-primary user's pre-suffix
+        // `<base>/<device_id>` copy is cleaned too. Deletion stays scoped to this
+        // device's id below.
+        val legacy = legacyDeviceHostnames(appContext)
         val deviceId = localDeviceId()
         val mirroredName = mirroredHostnameDir.name ?: return
         for (name in SafMirrorCleanup.staleSafHostnames(legacy, mirroredName)) {

@@ -567,16 +567,36 @@ class SanitizedHostnameMigrationTest {
             assertEquals("main", mainDb.readText())
             assertEquals("work", File(root, "pixel_8-user-10/work-id/test.db").readText())
             assertFalse(workDb.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
-            // The main profile's own migration leaves the work profile's folder alone.
-            SanitizedHostnameMigration.migrateSyncFolders(
-                syncDir = root,
-                currentHostname = "pixel_8",
-                legacyHostnames = SanitizedHostnameMigration.legacyHostnames("pixel_8", "Pixel 8", "Pixel 8"),
-                localDeviceId = "main-id",
-            )
-            assertEquals("main", mainDb.readText())
-            assertEquals("work", File(root, "pixel_8-user-10/work-id/test.db").readText())
+    // The main profile's own legacy migration must not touch a work profile's folder.
+    @Test
+    fun migrate_mainProfileLeavesWorkProfileFolderAlone() {
+        val root = File.createTempFile("aw-sync-main-guard", null)
+        assertTrue(root.delete())
+        assertTrue(root.mkdirs())
+        try {
+            val legacyMainDb = File(root, "Pixel 8/main-id/test.db")
+            val workDb = File(root, "pixel_8-user-10/work-id/test.db")
+            assertTrue(legacyMainDb.parentFile?.mkdirs() == true)
+            assertTrue(workDb.parentFile?.mkdirs() == true)
+            legacyMainDb.writeText("main")
+            workDb.writeText("work")
+
+            val result =
+                SanitizedHostnameMigration.migrateSyncFolders(
+                    syncDir = root,
+                    currentHostname = "pixel_8",
+                    legacyHostnames = SanitizedHostnameMigration.legacyHostnames("pixel_8", "Pixel 8", "Pixel 8"),
+                    localDeviceId = "main-id",
+                )
+
+            assertEquals(0, result.failed)
+            assertEquals("main", File(root, "pixel_8/main-id/test.db").readText())
+            assertEquals("work", workDb.readText())
         } finally {
             root.deleteRecursively()
         }
