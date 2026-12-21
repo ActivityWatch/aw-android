@@ -59,11 +59,8 @@ internal fun migrateSyncFoldersBeforeServer(context: Context) {
     val syncDir = existingAwSyncDirectory(context) ?: return
     val deviceId = File(context.filesDir, "device_id")
         .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
-    // A non-primary user shares its legacy hostname candidates with user 0, but now
-    // migrates to a different hostname. Without its own device id the planner may
-    // rename a whole legacy folder, which here could be the main profile's. A
-    // profile with no device id has never run its server, so it has nothing to move.
-    if (deviceId == null && androidUserIdForUid(android.os.Process.myUid()) != 0) return
+    val androidUserId = androidUserIdForUid(android.os.Process.myUid())
+    if (!mayMigrateLegacySyncFolders(deviceId, androidUserId)) return
     val result = SanitizedHostnameMigration.migrateSyncFolders(
         syncDir, deviceHostname(context), legacyDeviceHostnames(context), deviceId,
     )

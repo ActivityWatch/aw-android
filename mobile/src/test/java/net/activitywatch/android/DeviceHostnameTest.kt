@@ -78,6 +78,16 @@ class DeviceHostnameTest {
         )
     }
 
+    // The in-sync retry and the before-server pass must agree: a non-primary user
+    // without its own device id may not migrate folders at all.
+    @Test
+    fun mayMigrateLegacySyncFolders_blocksNonPrimaryUserWithoutDeviceId() {
+        assertEquals(true, mayMigrateLegacySyncFolders("device-id", 0))
+        assertEquals(true, mayMigrateLegacySyncFolders("device-id", 10))
+        assertEquals(true, mayMigrateLegacySyncFolders(null, 0))
+        assertEquals(false, mayMigrateLegacySyncFolders(null, 10))
+    }
+
     @Test
     fun profileLegacyHostnames_unchangedForUserZero() {
         assertEquals(

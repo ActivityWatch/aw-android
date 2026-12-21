@@ -41,6 +41,17 @@ internal fun resolveDeviceHostname(deviceName: String?, buildDevice: String?): S
 internal fun androidUserIdForUid(uid: Int): Int = uid / 100_000
 
 /**
+ * Whether the legacy sync-folder migration may run for this profile.
+ *
+ * A non-primary user shares its legacy hostname candidates with user 0 but migrates
+ * to its own hostname, so without a local device id the planner may rename a whole
+ * legacy folder that belongs to the primary profile. Such a profile has never run
+ * its server, so it has nothing to move; the next start with a device id migrates it.
+ */
+internal fun mayMigrateLegacySyncFolders(deviceId: String?, androidUserId: Int): Boolean =
+    deviceId != null || androidUserId == 0
+
+/**
  * Hostname for the Android user [userId] running this install.
  *
  * Each Android user (a work profile or a secondary user) has its own datastore and
