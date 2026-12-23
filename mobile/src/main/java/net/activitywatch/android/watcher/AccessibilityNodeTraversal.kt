@@ -26,6 +26,12 @@ internal const val MAX_TRAVERSAL_DEPTH = 64
 // thread just as badly.
 internal const val MAX_TRAVERSAL_NODES = 2000
 
+// Wall-clock budget for one traversal. The node budget does not bound time: each getChild()
+// is a synchronous binder call that a busy browser UI thread can stall for seconds, until
+// the framework's interaction timeout gives up on it (ActivityWatch/aw-android#494). A call
+// already in flight cannot be interrupted, so the worst case is this budget plus one call.
+internal const val MAX_TRAVERSAL_MILLIS = 500L
+
 // The operations the traversal core needs from a node. Exists so the core can be exercised
 // by local unit tests: AccessibilityNodeInfo is final and unavailable outside an
 // instrumented/Robolectric environment.
@@ -33,6 +39,9 @@ internal interface NodeOps<T : Any> {
     fun childCount(node: T): Int
     fun getChild(node: T, index: Int): T?
     fun recycle(node: T)
+
+    // Monotonic clock for the time budget; overridden by tests.
+    fun nanoTime(): Long = System.nanoTime()
 }
 
 private object AccessibilityNodeOps : NodeOps<AccessibilityNodeInfo> {
@@ -54,10 +63,10 @@ private class Frame<T : Any>(val node: T, val depth: Int, val childCount: Int, v
 // is done (or immediately, if a bound stopped us from descending into it). `root` is never
 // recycled — the caller owns that reference.
 //
-// Exceeding either bound truncates the traversal and calls `onLimit` exactly once, with
-// both reasons if both were hit: a subtree deeper than MAX_TRAVERSAL_DEPTH is skipped and
-// its siblings are still visited, while spending the MAX_TRAVERSAL_NODES budget stops the
-// traversal entirely.
+// Exceeding a bound truncates the traversal and calls `onLimit` exactly once, with every
+// reason that was hit: a subtree deeper than MAX_TRAVERSAL_DEPTH is skipped and its siblings
+// are still visited, while spending the MAX_TRAVERSAL_NODES or MAX_TRAVERSAL_MILLIS budget
+// stops the traversal entirely.
 private fun <T : Any> traverse(
     root: T,
     ops: NodeOps<T>,
@@ -65,10 +74,12 @@ private fun <T : Any> traverse(
     descendInto: (T) -> Boolean = { true },
     visit: (T, Int) -> Boolean,
 ): T? {
+    val startedAt = ops.nanoTime()
     if (visit(root, 0)) return root
 
     var depthLimited = false
     var budgetExceeded = false
+    var timedOut = false
     // The root plus every node we ask for, spent before the call so no getChild() escapes
     // the bound.
     var obtained = 1
@@ -85,6 +96,10 @@ private fun <T : Any> traverse(
         }
         if (obtained >= MAX_TRAVERSAL_NODES) {
             budgetExceeded = true
+            break
+        }
+        if (ops.nanoTime() - startedAt >= MAX_TRAVERSAL_MILLIS * 1_000_000) {
+            timedOut = true
             break
         }
         obtained++
@@ -114,13 +129,13 @@ private fun <T : Any> traverse(
         if (frame.owned) ops.recycle(frame.node)
     }
 
-    if (depthLimited || budgetExceeded) {
-        val reason = when {
-            budgetExceeded && depthLimited ->
-                "node budget ($MAX_TRAVERSAL_NODES) and depth limit ($MAX_TRAVERSAL_DEPTH)"
-            budgetExceeded -> "node budget ($MAX_TRAVERSAL_NODES)"
-            else -> "depth limit ($MAX_TRAVERSAL_DEPTH)"
-        }
+    val limits = listOfNotNull(
+        "node budget ($MAX_TRAVERSAL_NODES)".takeIf { budgetExceeded },
+        "time budget ($MAX_TRAVERSAL_MILLIS ms)".takeIf { timedOut },
+        "depth limit ($MAX_TRAVERSAL_DEPTH)".takeIf { depthLimited },
+    )
+    if (limits.isNotEmpty()) {
+        val reason = limits.joinToString(" and ")
         onLimit("Accessibility tree traversal truncated: hit $reason after obtaining $obtained nodes")
     }
     return claimed

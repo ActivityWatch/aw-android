@@ -17,10 +17,17 @@ private class FakeOps : NodeOps<FakeNode> {
     var getChildCalls = 0
     var recycleCalls = 0
 
+    // Fake clock: only getChild() advances it, so no test depends on how fast the JVM is.
+    var nanos = 0L
+    var nanosPerGetChild = 0L
+
+    override fun nanoTime(): Long = nanos
+
     override fun childCount(node: FakeNode): Int = node.children.size
 
     override fun getChild(node: FakeNode, index: Int): FakeNode? {
         getChildCalls++
+        nanos += nanosPerGetChild
         return node.children[index]
     }
 
@@ -342,5 +349,34 @@ class AccessibilityNodeTraversalTest {
         assertEquals(1, warnings.size)
         assertTrue(warnings[0], warnings[0].contains("node budget"))
         assertTrue(warnings[0], warnings[0].contains("depth limit"))
+    }
+
+    //
+    // Time budget: a busy browser UI thread makes each getChild() slow (#494)
+    //
+
+    @Test
+    fun `slow getChild calls stop the traversal once the time budget is spent`() {
+        val root = FakeNode("root", *Array(100) { FakeNode("c$it") })
+        ops.nanosPerGetChild = 200 * 1_000_000L
+
+        assertNull(findNodeIn(root, ops, onLimit) { false })
+
+        // Calls start at 0, 200 and 400 ms. At 600 ms the budget is spent.
+        assertEquals(3, ops.getChildCalls)
+        assertEquals(3, ops.recycleCalls)
+        assertEquals(1, warnings.size)
+        assertTrue(warnings[0], warnings[0].contains("time budget"))
+    }
+
+    @Test
+    fun `running out of time recycles the nodes still on the stack`() {
+        val root = FakeNode("root", chain(10))
+        ops.nanosPerGetChild = MAX_TRAVERSAL_MILLIS * 1_000_000L / 4
+
+        assertNull(findNodeIn(root, ops, onLimit) { false })
+
+        assertEquals(4, ops.getChildCalls)
+        assertEquals(4, ops.recycleCalls)
     }
 }
