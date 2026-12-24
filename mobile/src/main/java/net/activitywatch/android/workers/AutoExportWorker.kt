@@ -14,8 +14,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.activitywatch.android.AWPreferences
-import net.activitywatch.android.BuildConfig
 import net.activitywatch.android.RustInterface
+import net.activitywatch.android.ServerPort
 import net.activitywatch.android.autoExportFilename
 import net.activitywatch.android.copyExportCancellable
 import net.activitywatch.android.checkExportBackupAvailable
@@ -189,7 +189,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
         // initialisation and the first export request carries a valid token.
         val token = ensureDashboardApiKey(applicationContext)
         RustInterface(applicationContext).startServerTask()
-        val url = URL("http://127.0.0.1:${BuildConfig.SERVER_PORT}/api/0/export")
+        val url = URL("http://127.0.0.1:${ServerPort.value}/api/0/export")
         var lastError: Exception? = null
         repeat(10) { attempt ->
             val connection = (url.openConnection() as HttpURLConnection).apply {
