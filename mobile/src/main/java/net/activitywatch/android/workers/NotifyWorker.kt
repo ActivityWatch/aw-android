@@ -50,12 +50,23 @@ internal data class CategoryAlert(
     val positive: Boolean = false
 )
 
-private val DEFAULT_ALERTS = listOf(
-    CategoryAlert(null,       "All",        listOf(60, 240, 480)),
-    CategoryAlert("Work",     "💼 Work",    listOf(60, 120, 240), positive = true),
+// Categories are the ones in the default categories of aw-webui and aw-server-rust.
+internal val DEFAULT_ALERTS = listOf(
+    CategoryAlert(null,                   "All",             listOf(60, 240, 480)),
+    CategoryAlert("Work",                 "💼 Work",         listOf(60, 120, 240), positive = true),
+    CategoryAlert("Media > Social Media", "🐦 Social Media", listOf(15, 60)),
+    CategoryAlert("Media > Video",        "📺 Video",        listOf(30, 60)),
+)
+
+// Earlier defaults. No default category has these names, so they only fire for
+// people who made their own "Twitter" or "YouTube" category.
+private val OWN_CATEGORY_ALERTS = listOf(
     CategoryAlert("Twitter",  "🐦 Twitter", listOf(15, 60)),
     CategoryAlert("YouTube",  "📺 YouTube", listOf(30, 60)),
 )
+
+// What fires while the user has not configured alerts of their own.
+private val BUILT_IN_ALERTS = DEFAULT_ALERTS + OWN_CATEGORY_ALERTS
 
 internal fun parseAlerts(json: String): List<CategoryAlert> = parseAlertArray(JSONArray(json), legacy = true)
 
@@ -86,7 +97,7 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
     val value = json.trim()
     // Missing settings retain pre-migration behavior until
     // [notifyOptInMigrationValue] has written an explicit flag.
-    if (value.isEmpty() || value == "null") return DEFAULT_ALERTS
+    if (value.isEmpty() || value == "null") return BUILT_IN_ALERTS
 
     return try {
         if (value.startsWith("[")) {
@@ -98,7 +109,7 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
             if (config.has("enabled") && config.opt("enabled") != true) return emptyList()
             // Like aw-notify-rs, an enabled config without an alerts key uses the
             // defaults. This is what the opt-in migration writes for upgrades.
-            if (config.opt("enabled") == true && !config.has("alerts")) return DEFAULT_ALERTS
+            if (config.opt("enabled") == true && !config.has("alerts")) return BUILT_IN_ALERTS
             parseAlertArray(config.getJSONArray("alerts"), legacy = false)
         }
     } catch (e: Exception) {
@@ -182,6 +193,9 @@ internal fun alertConfigHash(alert: CategoryAlert): Int =
     (alert.thresholdMinutes.toString() + alert.positive.toString())
         .hashCode().and(0x3FFFFFFF)
 
+// Separator between category levels in alert keys, matching desktop aw-notify-rs.
+internal const val CATEGORY_PATH_SEPARATOR = " > "
+
 /**
  * Parse category durations from the androidQuery response.
  *
@@ -194,9 +208,6 @@ internal fun alertConfigHash(alert: CategoryAlert): Int =
  *
  * See ActivityWatch/aw-android#472 (subcategory alerts), #231 and #142.
  */
-// Separator between category levels in alert keys, matching desktop aw-notify-rs.
-internal const val CATEGORY_PATH_SEPARATOR = " > "
-
 internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
     val categories = mutableMapOf<String?, Double>()
     var totalDuration = 0.0
@@ -325,7 +336,7 @@ class NotifyWorker internal constructor(
     private fun checkAndNotify(
         categorySeconds: Map<String?, Double>,
         logicalDate: LocalDate,
-        alerts: List<CategoryAlert> = DEFAULT_ALERTS,
+        alerts: List<CategoryAlert>,
     ) {
         ensureNotificationChannel()
 

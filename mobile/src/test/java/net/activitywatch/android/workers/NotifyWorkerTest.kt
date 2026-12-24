@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.threeten.bp.LocalDate
 import org.threeten.bp.LocalTime
+import java.io.File
 
 class NotifyWorkerTest {
     @Test
@@ -305,20 +306,41 @@ class NotifyWorkerTest {
         assertEquals(90.0, result[null]!!, 0.0)
     }
 
+    /**
+     * Reads the default categories from the pinned aw-server-rust submodule, which is
+     * what the app ships, so renaming one there fails here instead of silencing an alert.
+     */
     @Test
-    fun parseCategorySeconds_keysMatchDefaultAlertCategories() {
-        val result = parseCategorySeconds(
-            response(
-                catEvent(120.0, "Work", "Coding"),
-                catEvent(30.0, "YouTube"),
-                catEvent(15.0, "Twitter", "Web")
-            )
-        )
+    fun defaultAlerts_nameDefaultCategories() {
+        // Gradle runs unit tests with the module directory as the working directory.
+        val source = File("../aw-server-rust/aw-client-rust/src/classes.rs").readText()
+        val defaults = source.substringAfter("pub fn default_classes()").substringBefore("#[cfg(test)]")
+        val paths = Regex("""vec!\[\s*((?:"[^"]*"\.to_string\(\),?\s*)+)]""")
+            .findAll(defaults)
+            .map { match ->
+                Regex(""""([^"]*)"""").findAll(match.groupValues[1]).map { it.groupValues[1] }.toList()
+            }
+            .toList()
+        // A parent such as "Media" exists through its children.
+        val names = paths.flatMap { path ->
+            (1..path.size).map { path.take(it).joinToString(CATEGORY_PATH_SEPARATOR) }
+        }.toSet()
 
-        assertEquals(120.0, result["Work"]!!, 0.0)
-        assertEquals(30.0, result["YouTube"]!!, 0.0)
-        assertEquals(15.0, result["Twitter"]!!, 0.0)
-        assertEquals(165.0, result[null]!!, 0.0)
+        val alertCategories = DEFAULT_ALERTS.mapNotNull { it.category }
+        assertTrue("no default alerts name a category", alertCategories.isNotEmpty())
+        for (category in alertCategories) {
+            assertTrue("\"$category\" is not a default category: $names", category in names)
+        }
+    }
+
+    /** People who made their own "Twitter" or "YouTube" category keep their alert. */
+    @Test
+    fun alertsFromSetting_defaultsKeepAlertsForOwnCategories() {
+        for (setting in listOf("", """{"enabled":true}""")) {
+            val categories = alertsFromSetting(setting).map { it.category }
+            assertTrue(categories.containsAll(listOf("Media > Social Media", "Media > Video")))
+            assertTrue(categories.containsAll(listOf("Twitter", "YouTube")))
+        }
     }
 
     @Test
