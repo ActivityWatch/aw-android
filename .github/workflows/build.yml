@@ -329,7 +329,6 @@ jobs:
         bash scripts/strip-research-suffix.sh --self-test
         python3 scripts/user-facing-changelog.py --self-test
         python3 scripts/check-production-rollout.py --self-test
-        python3 scripts/test-robolectric-cache-key.py
 
     # Cache Gradle dependencies: without it every run fetches the whole test
     # classpath from Maven Central, which rate-limits GitHub-hosted runners
@@ -391,21 +390,12 @@ jobs:
     # Central 429 there fails every Robolectric test class
     # (`AssertionError at MavenArtifactFetcher.java:129`, e.g. master run
     # 45224529370 and PR run 45427549886). Cache the downloaded jars.
-    # Hash whole @Config annotations and robolectric.properties, covering Java,
-    # Kotlin, multiline SDK lists and min/max SDK ranges. Hashing all test bodies
-    # minted a new ~100 MB entry on every test edit.
-    - name: Robolectric SDK levels
-      id: robolectric-sdk
-      run: |
-        hash=$(python3 scripts/robolectric-cache-key.py)
-        echo "hash=$hash" >> "$GITHUB_OUTPUT"
-
     - name: Restore Robolectric SDK jars
       id: robolectric-cache
       uses: actions/cache/restore@v4
       with:
         path: ~/.m2/repository/org/robolectric
-        key: robolectric-${{ hashFiles('mobile/build.gradle') }}-${{ steps.robolectric-sdk.outputs.hash }}
+        key: robolectric-${{ hashFiles('mobile/build.gradle') }}
         restore-keys: robolectric-
 
     # Test

@@ -64,7 +64,6 @@ on:
         default: false
         type: boolean
 
-
 jobs:
   release:
     name: Bump versionName, commit, and tag
