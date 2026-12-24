@@ -67,9 +67,17 @@ test-unit:
 # gradle invocation (see UpgradeWithHistoryTest).
 test-e2e: test-e2e-main test-e2e-upgrade test-e2e-sync
 
+# CI splits out the browser tests because the default AOSP image has no
+# supported browser. Keep local test-e2e coverage for devices with a browser.
+test-e2e-aosp: EXCLUDE_BROWSER := ,net.activitywatch.android.watcher.WebWatcherTest
+test-e2e-aosp: test-e2e
+
+test-e2e-browser:
+	./scripts/test-browser.sh
+
 test-e2e-main:
 	./gradlew connectedStandardDebugAndroidTest --stacktrace \
-		-Pandroid.testInstrumentationRunnerArguments.notClass=net.activitywatch.android.UpgradeWithHistoryTest,net.activitywatch.android.ColdStartSyncTest
+		-Pandroid.testInstrumentationRunnerArguments.notClass=net.activitywatch.android.UpgradeWithHistoryTest,net.activitywatch.android.ColdStartSyncTest$(EXCLUDE_BROWSER)
 
 test-e2e-upgrade:
 	./gradlew connectedStandardDebugAndroidTest --stacktrace \
