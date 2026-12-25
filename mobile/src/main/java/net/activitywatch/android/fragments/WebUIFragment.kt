@@ -450,6 +450,16 @@ internal fun inferExportMimeType(filename: String, explicit: String? = null): St
     }
 }
 
+/**
+ * Asks for the export's own MIME type instead of any type. The system appends " (1)" to a name
+ * that is already taken, and only puts it before the extension when the extension matches the
+ * requested type. Otherwise the second export is saved as "aw-buckets-export.json (1)".
+ */
+internal class CreateExportDocument : ActivityResultContracts.CreateDocument("*/*") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).setType(inferExportMimeType(input))
+}
+
 internal fun blobExportRecoveryJs(blobUrl: String, filename: String): String {
     return "window.__awAndroidSendBlob && window.__awAndroidSendBlob(" +
         "${JSONObject.quote(blobUrl)}, ${JSONObject.quote(filename)});"
@@ -488,7 +498,7 @@ class WebUIFragment : Fragment() {
     private var nativeBridgeReply: JavaScriptReplyProxy? = null
 
     private val createDocumentLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*")
+        CreateExportDocument()
     ) { uri ->
         onExportDocumentCreated(uri)
     }
