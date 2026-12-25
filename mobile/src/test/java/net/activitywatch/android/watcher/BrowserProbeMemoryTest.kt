@@ -116,4 +116,41 @@ class BrowserProbeMemoryTest {
         assertTrue(BrowserProbeMemory("not json") {}.isActive(PKG, 1, 0))
         assertTrue(BrowserProbeMemory("""{"$PKG":{"v":"x"}}""") {}.isActive(PKG, 1, 0))
     }
+
+    @Test
+    fun `probe callback does not block concurrent isActive or retain and uninstalled package is not resurrected`() {
+        val inProbe = java.util.concurrent.CountDownLatch(1)
+        val releaseProbe = java.util.concurrent.CountDownLatch(1)
+        val retainedDone = java.util.concurrent.CountDownLatch(1)
+        val otherActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        memory.extract("org.example.kept", 1, 0, probe(UrlBarStyle.CHROMIUM))
+        val extractor = Thread {
+            memory.extract(PKG, 1, 0) { style ->
+                if (style == UrlBarStyle.CHROMIUM) {
+                    inProbe.countDown()
+                    assertTrue(releaseProbe.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+                null
+            }
+        }
+        extractor.start()
+        assertTrue("extractor entered probe()", inProbe.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        // While probe() is suspended mid-traversal, detectionExecutor/main queries must not block.
+        val detector = Thread {
+            otherActive.set(memory.isActive("org.example.kept", 1, 10))
+            memory.retain(setOf("org.example.kept"))
+            retainedDone.countDown()
+        }
+        detector.start()
+        assertTrue("isActive and retain completed without waiting on probe()", retainedDone.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(otherActive.get())
+
+        releaseProbe.countDown()
+        extractor.join(5_000)
+
+        // Uninstalled PKG must not be written back into saved state after retain() removed it.
+        assertFalse(saved.orEmpty().contains(PKG))
+    }
 }
