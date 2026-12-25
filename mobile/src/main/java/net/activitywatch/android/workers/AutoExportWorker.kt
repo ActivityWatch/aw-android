@@ -209,6 +209,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 readTimeout = 120_000
                 if (token.isNotEmpty()) setRequestProperty("Authorization", "Bearer $token")
             }
+            var responseAccepted = false
             try {
                 val code = connection.responseCode
                 if (code !in 200..299) {
@@ -219,6 +220,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     // permanent so the worker fails instead of retrying forever.
                     throw PermanentExportException("export HTTP $code")
                 }
+                responseAccepted = true
                 val out = applicationContext.contentResolver.openOutputStream(target.uri, "wt")
                     ?: error("cannot open ${target.name}")
                 out.use { o -> connection.inputStream.use { copyExportCancellable(it, o) } }
@@ -231,7 +233,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 // restart generation repeatedly until WorkManager cancels the worker.
                 lastError = e
                 val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
-                if (!shouldRetryDownloadAttempt(e, elapsedMs)) throw e
+                if (!shouldRetryDownloadAttempt(e, elapsedMs, responseAccepted = responseAccepted)) throw e
                 delay(1_000L * (attempt + 1)) // server still booting
             } finally {
                 connection.disconnect()

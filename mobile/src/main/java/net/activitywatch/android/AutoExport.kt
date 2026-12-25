@@ -160,7 +160,12 @@ internal fun shouldRetryDownloadAttempt(
     error: java.io.IOException,
     elapsedMs: Long,
     budgetMs: Long = EXPORT_DOWNLOAD_RETRY_BUDGET_MS,
+    // The server answered 2xx: what fails after that is writing to the chosen folder
+    // (a provider rejecting the mode, a full disk). Retrying would only make the Rust
+    // server regenerate the same export, so only connect/response failures are retried.
+    responseAccepted: Boolean = false,
 ): Boolean {
+    if (responseAccepted) return false
     if (error is java.net.SocketTimeoutException) return false
     return elapsedMs < budgetMs
 }

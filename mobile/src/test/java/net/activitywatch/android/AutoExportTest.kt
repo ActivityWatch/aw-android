@@ -101,6 +101,14 @@ class AutoExportTest {
     }
 
     @Test
+    fun shouldRetryDownloadAttempt_doesNotRetryAfterTheServerAnswered() {
+        assertFalse(
+            shouldRetryDownloadAttempt(java.io.FileNotFoundException("mode wt"), 0L, responseAccepted = true),
+        )
+        assertTrue(shouldRetryDownloadAttempt(java.io.FileNotFoundException("mode wt"), 0L))
+    }
+
+    @Test
     fun shouldRetryDownloadAttempt_stopsOnSocketTimeoutOrBudgetExhausted() {
         assertFalse(shouldRetryDownloadAttempt(java.net.SocketTimeoutException("read timed out"), 0L))
         assertTrue(shouldRetryDownloadAttempt(java.net.ConnectException("refused"), 0L))
