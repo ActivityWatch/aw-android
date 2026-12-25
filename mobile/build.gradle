@@ -12,10 +12,10 @@ android {
 
         // Keep versionName committed in source so tagged builds and F-Droid agree.
         // Tag workflows verify it matches refs/tags/v* instead of rewriting the checkout.
-        versionName '0.14.4b1'
+        versionName '0.14.4b2'
 
         // Set in CI by `bundle exec fastlane update_version`
-        versionCode 49
+        versionCode 50
 
         // Default server port; overridden per product flavor below. Threaded
         // through BuildConfig so a "research" build can run side by side with
@@ -157,6 +157,7 @@ dependencies {
     androidTestUtil "androidx.test.services:test-services:$servicesVersion"
     androidTestImplementation "androidx.test.espresso:espresso-web:$espressoVersion"
     androidTestImplementation "androidx.browser:browser:1.8.0"
+    androidTestImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
     androidTestImplementation('org.awaitility:awaitility:4.3.0') {
         exclude group: 'org.hamcrest', module: 'hamcrest'

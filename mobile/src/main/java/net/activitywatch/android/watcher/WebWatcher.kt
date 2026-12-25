@@ -32,16 +32,20 @@ private fun extractTextByViewId(
     source ?: return null
     val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
     try {
-        val node = nodes.firstOrNull()?.takeUnless { ignoreFocused && it.isFocused }
-        return processExtractedText(node?.text?.toString())
+        val node = nodes.firstOrNull()
+        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
     } finally {
         nodes.forEach { it.recycle() }
         source.recycle()
     }
 }
 
-private fun extractTextByViewId(event: AccessibilityEvent, viewId: String): String? =
-    extractTextByViewId(event.source, viewId)
+private fun extractTextByViewId(
+    event: AccessibilityEvent,
+    viewId: String,
+    ignoreFocused: Boolean = false,
+): String? =
+    extractTextByViewId(event.source, viewId, ignoreFocused)
 
 class WebWatcher : AccessibilityService() {
 
@@ -77,6 +81,8 @@ class WebWatcher : AccessibilityService() {
 
     @Volatile private var ri : RustInterface? = null
     private var lastWindowId: Int? = null
+    // Overlay window (keyboard, popup) already found not to take focus from the browser.
+    private var toleratedOverlayWindowId: Int? = null
     private val sessionTracker = BrowserSessionTracker()
     private val titleGate = TitleLookupGate()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -84,6 +90,13 @@ class WebWatcher : AccessibilityService() {
     private class TitleFollowUp(val browser: String, val dueAt: Long, val runnable: Runnable)
     private var titleFollowUp: TitleFollowUp? = null
     private var probeFollowUp: TitleFollowUp? = null
+    // Writes long visits in segments while they are open (aw-android#429).
+    private var checkpointPending = false
+    private val checkpointRunnable = Runnable {
+        checkpointPending = false
+        sessionTracker.checkpoint()?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
 
     // heartbeat() blocks on the datastore worker for as long as it is busy. Calling it from
     // onAccessibilityEvent ran it on the service's main thread, the same pattern that caused
@@ -99,8 +112,11 @@ class WebWatcher : AccessibilityService() {
         },
     )
 
+    // ignoreFocused: Chrome's NTP omnibox / focused url_bar holds typed text and
+    // the "Search or type URL" placeholder. Recording those as visits leaked
+    // keystrokes (aw-android#409). Same skip Brave already uses.
     private fun extractChromiumUrl(packageName: String, event: AccessibilityEvent): String? =
-        extractTextByViewId(event, "$packageName:id/url_bar")
+        extractTextByViewId(event, "$packageName:id/url_bar", ignoreFocused = true)
 
     private fun extractGeckoUrl(packageName: String, event: AccessibilityEvent): String? =
         // Compose toolbar (current)
@@ -231,21 +247,35 @@ class WebWatcher : AccessibilityService() {
         val isKnownBrowser = isTrackedBrowser(packageName)
 
         val windowChanged = windowChanged(event.windowId)
-        lastWindowId = event.windowId
 
         if (!isKnownBrowser) {
             packageName?.let { scheduleProbeLookup(it) }
-            // for some browsers like Firefox event.packageName can be null (no extractor matched)
-            // but we are still on the same window
-            if (windowChanged && !browserIsActiveWindow()) {
-                // No package name at INFO: it records which app the user opened after browsing.
-                Log.i(TAG, "Window changed away from a tracked browser; ending session")
-                handleUrl(null, newBrowser = null)
+            // For some browsers like Firefox event.packageName can be null. An event
+            // on the browser's window still invalidates the previous overlay decision.
+            if (!windowChanged) {
+                toleratedOverlayWindowId = null
+            } else if (event.windowId != toleratedOverlayWindowId) {
+                if (browserIsActiveWindow()) {
+                    // A keyboard or overlay event while the browser keeps focus. Keep
+                    // lastWindowId on the browser's window: otherwise the browser's next
+                    // event counts as a window change, and a Chromium page event (no URL
+                    // bar under its source) ends the visit (aw-android#434). Remember the
+                    // overlay so its further events skip the active-window lookup.
+                    toleratedOverlayWindowId = event.windowId
+                } else {
+                    // No package name at INFO: it records which app the user opened after browsing.
+                    Log.i(TAG, "Window changed away from a tracked browser; ending session")
+                    lastWindowId = event.windowId
+                    toleratedOverlayWindowId = null
+                    handleUrl(null, newBrowser = null)
+                }
             }
 
             return
         }
 
+        lastWindowId = event.windowId
+        toleratedOverlayWindowId = null
         processBrowserEvent(packageName!!, event, windowChanged)
     }
 
@@ -405,6 +435,15 @@ class WebWatcher : AccessibilityService() {
             Log.d(TAG, "Url: $newUrl, browser: $newBrowser")
         }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
+
+    // One pending check at a time: rescheduling on every event would postpone it forever
+    // while the page keeps emitting events. It stops once no visit is open.
+    private fun scheduleCheckpoint() {
+        if (checkpointPending || sessionTracker.currentBrowser == null) return
+        checkpointPending = true
+        mainHandler.postDelayed(checkpointRunnable, CHECKPOINT_INTERVAL_MS)
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
@@ -446,6 +485,8 @@ class WebWatcher : AccessibilityService() {
     companion object {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
+        // How often an open visit is checked against BROWSER_SEGMENT_MAX_LENGTH.
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
         internal val GECKO_BROWSER_PACKAGES = setOf(
             "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
