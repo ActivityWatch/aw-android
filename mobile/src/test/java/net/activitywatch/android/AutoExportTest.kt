@@ -1,6 +1,7 @@
 package net.activitywatch.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -88,5 +89,14 @@ class AutoExportTest {
     fun prune_keepIsClampedToAtLeastOne() {
         val existing = listOf("aw-export-h-2026-10-01.json", "aw-export-h-2026-10-02.json")
         assertEquals(listOf("aw-export-h-2026-10-01.json"), exportsToPrune(existing, "h", keep = 0))
+    }
+
+    @Test
+    fun unwritableFolderRetriesAreBounded() {
+        // runAttemptCount is 0-based on the first run.
+        assertTrue(shouldRetryUnwritableExportFolder(0))
+        assertTrue(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS - 1))
+        assertFalse(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS))
+        assertFalse(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS + 5))
     }
 }

@@ -27,6 +27,7 @@ import net.activitywatch.android.recoverInterruptedExports
 import net.activitywatch.android.recoverExportBackup
 import net.activitywatch.android.checkExportPromotion
 import net.activitywatch.android.tempExportsToClear
+import net.activitywatch.android.shouldRetryUnwritableExportFolder
 import net.activitywatch.android.stableExportKey
 import java.net.HttpURLConnection
 import java.net.URL
@@ -56,10 +57,15 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
             val dir = DocumentFile.fromTreeUri(applicationContext, Uri.parse(dirUri))
             if (dir == null || !dir.canWrite()) {
                 // A SAF tree can be transiently unavailable (SD card unmounted, provider
-                // not yet mounted at boot, permission temporarily revoked). Retry with
-                // backoff rather than waiting until the next daily/weekly occurrence.
+                // not yet mounted at boot). Retry with backoff, but a revoked or deleted
+                // grant never heals on its own: bound the retries instead of waking the
+                // device forever. The next daily/weekly run re-checks the folder anyway.
                 record(prefs, "export folder is no longer writable — choose it again")
-                return@withContext Result.retry()
+                return@withContext if (shouldRetryUnwritableExportFolder(runAttemptCount)) {
+                    Result.retry()
+                } else {
+                    Result.failure()
+                }
             }
             val host = stableExportKey(applicationContext)
             recoverInterruptedExports(dir.listFiles().mapNotNull { it.name }, host) { backupName, finalName ->
@@ -122,7 +128,6 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 // Track the returned document for rollback before checking its display name.
                 promoted = renamed?.let { DocumentFile.fromSingleUri(applicationContext, it) }
                 checkExportPromotion(name, promoted?.name)
-                currentCoroutineContext().ensureActive()
             } catch (e: Exception) {
                 rethrowAfterExportRollback(e) {
                     val incomplete = promoted ?: tempFile
@@ -135,6 +140,10 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                     }
                 }
             }
+            // Promotion is verified, so the new export is already complete: a stop here
+            // must not run the rollback above (it deletes the promoted file). Cancellation
+            // propagates to the outer handler, which only rethrows.
+            currentCoroutineContext().ensureActive()
             // Promotion succeeded, so the previous export is superseded. Deleting it is
             // best-effort: a provider that refuses the delete must not cause us to discard a
             // successfully downloaded export (the old code rolled back on this failure, so

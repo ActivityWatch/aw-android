@@ -136,6 +136,16 @@ internal fun checkExportPromotion(expectedName: String, actualName: String?) {
     }
 }
 
+/**
+ * Retry an unwritable export folder a few times, then fail the run.
+ * A revoked or deleted SAF grant does not heal on its own, so an unbounded
+ * `Result.retry()` would wake the device with backoff forever.
+ */
+internal const val MAX_UNWRITABLE_FOLDER_ATTEMPTS = 3
+
+internal fun shouldRetryUnwritableExportFolder(attemptCount: Int): Boolean =
+    attemptCount < MAX_UNWRITABLE_FOLDER_ATTEMPTS
+
 /** Check before downloading; preservation checks again immediately before rename. */
 internal fun checkExportBackupAvailable(name: String, exists: (String) -> Boolean) {
     check(!exists("$name.bak") && !exists("$name.bak.json")) {
