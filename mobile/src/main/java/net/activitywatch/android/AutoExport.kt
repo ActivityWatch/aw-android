@@ -148,6 +148,23 @@ internal const val MAX_EXPORT_ATTEMPTS = 3
 internal fun shouldRetryExport(attemptCount: Int): Boolean =
     attemptCount < MAX_EXPORT_ATTEMPTS
 
+/**
+ * Maximum wall-clock budget for retrying export download startup failures inside a
+ * single WorkManager run. WorkManager stops workers after ~10 minutes, so retrying
+ * slow read timeouts inside the loop would burn past the limit and cancel the worker
+ * before it can record the failure.
+ */
+internal const val EXPORT_DOWNLOAD_RETRY_BUDGET_MS = 3 * 60_000L
+
+internal fun shouldRetryDownloadAttempt(
+    error: java.io.IOException,
+    elapsedMs: Long,
+    budgetMs: Long = EXPORT_DOWNLOAD_RETRY_BUDGET_MS,
+): Boolean {
+    if (error is java.net.SocketTimeoutException) return false
+    return elapsedMs < budgetMs
+}
+
 /** Check before downloading; preservation checks again immediately before rename. */
 internal fun checkExportBackupAvailable(name: String, exists: (String) -> Boolean) {
     check(!exists("$name.bak") && !exists("$name.bak.json")) {

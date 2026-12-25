@@ -99,4 +99,17 @@ class AutoExportTest {
         assertFalse(shouldRetryExport(MAX_EXPORT_ATTEMPTS))
         assertFalse(shouldRetryExport(MAX_EXPORT_ATTEMPTS + 5))
     }
+
+    @Test
+    fun shouldRetryDownloadAttempt_stopsOnSocketTimeoutOrBudgetExhausted() {
+        assertFalse(shouldRetryDownloadAttempt(java.net.SocketTimeoutException("read timed out"), 0L))
+        assertTrue(shouldRetryDownloadAttempt(java.net.ConnectException("refused"), 0L))
+        assertTrue(shouldRetryDownloadAttempt(java.io.IOException("export HTTP 503"), 1_000L))
+        assertFalse(
+            shouldRetryDownloadAttempt(
+                java.net.ConnectException("refused"),
+                EXPORT_DOWNLOAD_RETRY_BUDGET_MS,
+            ),
+        )
+    }
 }

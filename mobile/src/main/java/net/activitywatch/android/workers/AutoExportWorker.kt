@@ -27,6 +27,7 @@ import net.activitywatch.android.recoverInterruptedExports
 import net.activitywatch.android.recoverExportBackup
 import net.activitywatch.android.checkExportPromotion
 import net.activitywatch.android.tempExportsToClear
+import net.activitywatch.android.shouldRetryDownloadAttempt
 import net.activitywatch.android.shouldRetryExport
 import net.activitywatch.android.stableExportKey
 import java.net.HttpURLConnection
@@ -200,6 +201,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val token = ensureDashboardApiKey(applicationContext)
         RustInterface(applicationContext).startServerTask()
         val url = URL("http://127.0.0.1:${ServerPort.value}/api/0/export")
+        val startedAtNanos = System.nanoTime()
         var lastError: Exception? = null
         repeat(10) { attempt ->
             val connection = (url.openConnection() as HttpURLConnection).apply {
@@ -224,10 +226,12 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
             } catch (e: CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
-                // Covers ConnectException, SocketTimeoutException and 5xx: all can occur
-                // while the server is still starting. Retrying only ConnectException left
-                // the startup backoff ineffective for the other failure modes.
+                // Retry transient startup errors (ConnectException, 5xx) within the retry
+                // budget, but fail fast on SocketTimeoutException so a slow export does not
+                // restart generation repeatedly until WorkManager cancels the worker.
                 lastError = e
+                val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
+                if (!shouldRetryDownloadAttempt(e, elapsedMs)) throw e
                 delay(1_000L * (attempt + 1)) // server still booting
             } finally {
                 connection.disconnect()
