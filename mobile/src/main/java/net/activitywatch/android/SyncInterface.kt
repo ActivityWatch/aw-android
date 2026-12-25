@@ -671,15 +671,18 @@ class SyncInterface(context: Context) {
     private fun migrateLegacySyncFolders(): SanitizedHostnameMigration.MigrationResult {
         val current = getDeviceName()
         val deviceId = localDeviceId()
+        // Same candidates and same non-primary-user guard as the before-server pass:
+        // this retry must migrate a profile's own pre-suffix folder, not the
+        // primary profile's.
+        val androidUserId = androidUserIdForUid(android.os.Process.myUid())
+        if (!mayMigrateLegacySyncFolders(deviceId, androidUserId)) {
+            return SanitizedHostnameMigration.MigrationResult(0, 0)
+        }
         val result =
             SanitizedHostnameMigration.migrateSyncFolders(
                 File(syncDir),
                 current,
-                SanitizedHostnameMigration.legacyHostnames(
-                    current,
-                    rawDeviceName(appContext),
-                    android.os.Build.MODEL,
-                ),
+                legacyDeviceHostnames(appContext),
                 deviceId,
             )
         if (result.moved > 0) {
@@ -741,13 +744,10 @@ class SyncInterface(context: Context) {
     }
 
     private fun deleteStaleSafHostnameDirs(safDir: DocumentFile, mirroredHostnameDir: DocumentFile) {
-        val current = getDeviceName()
-        val legacy =
-            SanitizedHostnameMigration.legacyHostnames(
-                current,
-                rawDeviceName(appContext),
-                android.os.Build.MODEL,
-            )
+        // Same list the folder migration uses, so a non-primary user's pre-suffix
+        // `<base>/<device_id>` copy is cleaned too. Deletion stays scoped to this
+        // device's id below.
+        val legacy = legacyDeviceHostnames(appContext)
         val deviceId = localDeviceId()
         val mirroredName = mirroredHostnameDir.name ?: return
         for (name in SafMirrorCleanup.staleSafHostnames(legacy, mirroredName)) {
