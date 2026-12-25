@@ -92,11 +92,11 @@ class AutoExportTest {
     }
 
     @Test
-    fun unwritableFolderRetriesAreBounded() {
+    fun exportRetriesAreBounded() {
         // runAttemptCount is 0-based on the first run.
-        assertTrue(shouldRetryUnwritableExportFolder(0))
-        assertTrue(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS - 1))
-        assertFalse(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS))
-        assertFalse(shouldRetryUnwritableExportFolder(MAX_UNWRITABLE_FOLDER_ATTEMPTS + 5))
+        assertTrue(shouldRetryExport(0))
+        assertTrue(shouldRetryExport(MAX_EXPORT_ATTEMPTS - 1))
+        assertFalse(shouldRetryExport(MAX_EXPORT_ATTEMPTS))
+        assertFalse(shouldRetryExport(MAX_EXPORT_ATTEMPTS + 5))
     }
 }

@@ -27,7 +27,7 @@ import net.activitywatch.android.recoverInterruptedExports
 import net.activitywatch.android.recoverExportBackup
 import net.activitywatch.android.checkExportPromotion
 import net.activitywatch.android.tempExportsToClear
-import net.activitywatch.android.shouldRetryUnwritableExportFolder
+import net.activitywatch.android.shouldRetryExport
 import net.activitywatch.android.stableExportKey
 import java.net.HttpURLConnection
 import java.net.URL
@@ -61,7 +61,7 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 // grant never heals on its own: bound the retries instead of waking the
                 // device forever. The next daily/weekly run re-checks the folder anyway.
                 record(prefs, "export folder is no longer writable — choose it again")
-                return@withContext if (shouldRetryUnwritableExportFolder(runAttemptCount)) {
+                return@withContext if (shouldRetryExport(runAttemptCount)) {
                     Result.retry()
                 } else {
                     Result.failure()
@@ -188,8 +188,9 @@ class AutoExportWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } catch (e: Exception) {
             Log.e(TAG, "Scheduled export failed", e)
             record(prefs, e.message ?: e.javaClass.simpleName)
-            // Transient (server not up yet, network-less loopback hiccup): let WorkManager back off.
-            Result.retry()
+            // Often transient (server not up yet, loopback hiccup), so let WorkManager back
+            // off, but not forever: some of these fail the same way on every attempt.
+            if (shouldRetryExport(runAttemptCount)) Result.retry() else Result.failure()
         }
     }
 
