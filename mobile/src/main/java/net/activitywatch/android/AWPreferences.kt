@@ -124,7 +124,10 @@ class AWPreferences(context: Context) {
     fun getAutoExportDirUri(): String? = sharedPreferences.getString("autoExportDirUri", null)
 
     fun setAutoExportDirUri(uri: String?) {
-        sharedPreferences.edit().putString("autoExportDirUri", uri).apply()
+        sharedPreferences.edit()
+            .putString("autoExportDirUri", uri)
+            .remove("autoExportLastResult")
+            .apply()
     }
 
     // Human-readable result of the last scheduled export ("<epoch ms>|<ok|error text>").
