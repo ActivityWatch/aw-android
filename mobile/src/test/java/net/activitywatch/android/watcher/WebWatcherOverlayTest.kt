@@ -1,10 +1,12 @@
 package net.activitywatch.android.watcher
 
 import android.accessibilityservice.AccessibilityService
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -14,6 +16,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowAccessibilityService
+import org.robolectric.shadows.ShadowLog
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -200,10 +203,14 @@ class WebWatcherOverlayTest {
         // The user switches to another app; its window takes focus.
         val otherApp = "org.example.notes"
         activeRoot(otherApp)
+        ShadowLog.setLoggable("WebWatcher", Log.INFO)
         service.onAccessibilityEvent(event(otherApp, 30))
 
         assertEquals(1, writer.submitted)
         assertEquals(null, tracker().currentBrowser)
+        val logs = ShadowLog.getLogsForTag("WebWatcher")
+        assertEquals("Window changed away from a tracked browser; ending session", logs.single().msg)
+        assertFalse("App switches must not log the destination package", logs.any { it.msg.contains(otherApp) })
     }
 
     @Test

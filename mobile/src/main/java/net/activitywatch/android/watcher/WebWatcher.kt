@@ -137,7 +137,9 @@ class WebWatcher : AccessibilityService() {
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            }
             detectionExecutor.execute { refreshDetectedBrowsers() }
         }
     }
@@ -261,7 +263,8 @@ class WebWatcher : AccessibilityService() {
                     // overlay so its further events skip the active-window lookup.
                     toleratedOverlayWindowId = event.windowId
                 } else {
-                    Log.i(TAG, "Window changed away from a tracked browser (new package: $packageName); ending session")
+                    // No package name at INFO: it records which app the user opened after browsing.
+                    Log.i(TAG, "Window changed away from a tracked browser; ending session")
                     lastWindowId = event.windowId
                     toleratedOverlayWindowId = null
                     handleUrl(null, newBrowser = null)
@@ -427,7 +430,10 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun handleUrl(newUrl : String?, newBrowser: String?) {
-        newUrl?.let { Log.i(TAG, "Url: $it, browser: $newBrowser") }
+        // Browsing history is private: log it only when enabled, as for maybeDumpTree.
+        if (newUrl != null && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Url: $newUrl, browser: $newBrowser")
+        }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
         scheduleCheckpoint()
     }
@@ -441,8 +447,8 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
-        if (sessionTracker.handleWindowTitle(newWindowTitle)) {
-            Log.i(TAG, "Title: $newWindowTitle")
+        if (sessionTracker.handleWindowTitle(newWindowTitle) && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Title: $newWindowTitle")
         }
     }
 
@@ -454,7 +460,9 @@ class WebWatcher : AccessibilityService() {
             .put("audible", false) // TODO
             .put("incognito", false) // TODO
 
-        Log.i(TAG, "Registered event: $data")
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Registered event: $data")
+        }
         writer.execute {
             ri?.heartbeatHelper(bucket_id, session.start, session.durationSeconds, data, 1.0)
         }
