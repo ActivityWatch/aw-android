@@ -278,16 +278,16 @@ internal class ExportSaveQueue {
 
     fun restore(snapshot: ExportQueueSnapshot) {
         queue.clear()
-        inFlight = null
-        val originalFirst = snapshot.items.firstOrNull()
-        for (item in snapshot.items) {
-            if (item.cacheFile.isFile) {
+        snapshot.items.forEachIndexed { index, item ->
+            // Keep the in-flight export even if its cache file is gone. Its picker result is
+            // still coming, and without this entry that document would be handed to the next
+            // export. Writing the missing file fails, so the user is told.
+            val awaitingPicker = snapshot.hasInFlight && index == 0
+            if (awaitingPicker || item.cacheFile.isFile) {
                 queue.add(item)
             }
         }
-        if (snapshot.hasInFlight && originalFirst != null && originalFirst.cacheFile.isFile) {
-            inFlight = queue.firstOrNull()
-        }
+        inFlight = if (snapshot.hasInFlight) queue.firstOrNull() else null
     }
 
     val isEmpty: Boolean get() = queue.isEmpty()
