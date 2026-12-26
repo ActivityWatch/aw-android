@@ -183,7 +183,7 @@ class UsageStatsWatcher constructor(val context: Context) {
     // TODO: Maybe return end of event instead of start?
     private fun getLastEventTime(): Instant? {
         val lastEvent = getLastEvent()
-        Log.w(TAG, "Last event: $lastEvent")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Last event: $lastEvent")
 
         return if(lastEvent != null) {
             val timestampString = lastEvent.getString("timestamp")
