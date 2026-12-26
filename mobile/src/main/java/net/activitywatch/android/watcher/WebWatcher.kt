@@ -24,52 +24,68 @@ import androidx.core.content.pm.PackageInfoCompat
 import net.activitywatch.android.AWPreferences
 import org.json.JSONObject
 
+private fun findTextInSource(
+    source: AccessibilityNodeInfo,
+    vararg viewIds: String,
+    ignoreFocused: Boolean = false,
+): String? {
+    for (viewId in viewIds) {
+        val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
+        val text = try {
+            val node = nodes.firstOrNull()
+            takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
+        } finally {
+            nodes.forEach { it.recycle() }
+        }
+        if (text != null) return text
+    }
+    return null
+}
+
 private fun extractTextByViewId(
     source: AccessibilityNodeInfo?,
-    viewId: String,
+    vararg viewIds: String,
     ignoreFocused: Boolean = false,
 ): String? {
     source ?: return null
-    val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
-    try {
-        val node = nodes.firstOrNull()
-        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
+    return try {
+        findTextInSource(source, *viewIds, ignoreFocused = ignoreFocused)
     } finally {
-        nodes.forEach { it.recycle() }
         source.recycle()
     }
 }
 
 private fun extractTextByViewId(
     event: AccessibilityEvent,
-    viewId: String,
+    vararg viewIds: String,
     ignoreFocused: Boolean = false,
 ): String? =
-    extractTextByViewId(event.source, viewId, ignoreFocused)
+    extractTextByViewId(event.source, *viewIds, ignoreFocused = ignoreFocused)
 
 class WebWatcher : AccessibilityService() {
 
     // The toolbar is a sibling of the content area, so we search from the window root.
     // findAccessibilityNodeInfosByViewId requires "package:id/name" format and silently
     // rejects bare testTag names, so we traverse manually.
+    private fun extractFirefoxUrlFromRoot(root: AccessibilityNodeInfo): String? {
+        // Firefox puts the page ahead of the toolbar in this tree. Walking into it spent
+        // the whole node budget in binder calls on every event, causing ANRs
+        // (aw-android#421). The URL bar is never inside web content.
+        val found = findNode(root, descendInto = { it.className != "android.webkit.WebView" }) {
+            it.viewIdResourceName == "ADDRESSBAR_URL_BOX"
+        }
+        val result = parseFirefoxAddressBarContentDescription(found?.contentDescription?.toString())
+        if (found !== root) found?.recycle()
+        return result
+    }
+
     private fun extractFirefoxUrl(event: AccessibilityEvent): String? {
         val root = rootInActiveWindow ?: return null
-        // In split screen the active window can be another browser; its URL bar would be
-        // logged under this event's package (and teach BrowserProbeMemory a wrong style).
-        if (root.packageName != event.packageName) {
-            root.recycle()
-            return null
-        }
         try {
-            // Firefox puts the page ahead of the toolbar in this tree. Walking into it spent
-            // the whole node budget in binder calls on every event, causing ANRs
-            // (aw-android#421). The URL bar is never inside web content.
-            val found = findNode(root, descendInto = { it.className != "android.webkit.WebView" }) {
-                it.viewIdResourceName == "ADDRESSBAR_URL_BOX"
-            }
-            val result = parseFirefoxAddressBarContentDescription(found?.contentDescription?.toString())
-            if (found !== root) found?.recycle()
-            return result
+            // In split screen the active window can be another browser; its URL bar would be
+            // logged under this event's package (and teach BrowserProbeMemory a wrong style).
+            if (root.packageName != event.packageName) return null
+            return extractFirefoxUrlFromRoot(root)
         } finally {
             root.recycle()
         }
@@ -141,8 +157,29 @@ class WebWatcher : AccessibilityService() {
             ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
 
     private fun extractLegacyGeckoUrl(packageName: String, source: () -> AccessibilityNodeInfo?): String? =
-        extractTextByViewId(source(), "$packageName:id/url_bar_title")
-            ?: extractTextByViewId(source(), "$packageName:id/mozac_browser_toolbar_url_view")
+        extractTextByViewId(
+            source(),
+            "$packageName:id/url_bar_title",
+            "$packageName:id/mozac_browser_toolbar_url_view",
+        )
+
+    private fun extractDetectedGeckoUrl(packageName: String, event: AccessibilityEvent): String? {
+        val root = rootInActiveWindow ?: return null
+        return try {
+            val composeUrl = if (root.packageName == event.packageName) {
+                extractFirefoxUrlFromRoot(root)
+            } else {
+                null
+            }
+            composeUrl ?: findTextInSource(
+                root,
+                "$packageName:id/url_bar_title",
+                "$packageName:id/mozac_browser_toolbar_url_view",
+            )
+        } finally {
+            root.recycle()
+        }
+    }
 
     // Installed apps that can open https links, other than the built-in browsers. Looked
     // up via PackageManager instead of scanning each app's accessibility tree, so events
@@ -190,19 +227,24 @@ class WebWatcher : AccessibilityService() {
         "com.brave.browser" -> extractTextByViewId(rootInActiveWindow, "com.brave.browser:id/url_bar", ignoreFocused = true)
         in GECKO_BROWSER_PACKAGES -> extractGeckoUrl(packageName, event)
         "com.sec.android.app.sbrowser" ->
-            extractTextByViewId(event, "com.sec.android.app.sbrowser:id/location_bar_edit_text")
-                ?: extractTextByViewId(event, "com.sec.android.app.sbrowser:id/custom_tab_toolbar_url_bar_text")
+            extractTextByViewId(
+                event,
+                "com.sec.android.app.sbrowser:id/location_bar_edit_text",
+                "com.sec.android.app.sbrowser:id/custom_tab_toolbar_url_bar_text",
+            )
         "com.opera.browser" ->
-            extractTextByViewId(event, "com.opera.browser:id/url_field")
-                ?: extractTextByViewId(event, "com.opera.browser:id/address_field")
+            extractTextByViewId(
+                event,
+                "com.opera.browser:id/url_field",
+                "com.opera.browser:id/address_field",
+            )
         "com.microsoft.emmx" -> extractTextByViewId(event, "com.microsoft.emmx:id/url_bar")
         // Page events omit the toolbar in Chromium forks (same as Brave), so search
         // from rootInActiveWindow with ignoreFocused to avoid recording typed text.
         in detectedBrowsers -> probeMemory.extract(packageName, detectedBrowsers.getValue(packageName), System.currentTimeMillis()) {
             when (it) {
                 UrlBarStyle.CHROMIUM -> extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar", ignoreFocused = true)
-                UrlBarStyle.GECKO -> extractFirefoxUrl(event)
-                    ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
+                UrlBarStyle.GECKO -> extractDetectedGeckoUrl(packageName, event)
             }
         }
         else -> null
@@ -309,7 +351,9 @@ class WebWatcher : AccessibilityService() {
             if (!windowChanged) {
                 toleratedOverlayWindowId = null
             } else if (event.windowId != toleratedOverlayWindowId) {
-                if (browserIsActiveWindow()) {
+                val visitOpen = sessionTracker.currentBrowser != null
+                // Without an open visit there is nothing to keep: skip the lookup.
+                if (visitOpen && browserIsActiveWindow()) {
                     // A keyboard or overlay event while the browser keeps focus. Keep
                     // lastWindowId on the browser's window: otherwise the browser's next
                     // event counts as a window change, and a Chromium page event (no URL
@@ -318,7 +362,7 @@ class WebWatcher : AccessibilityService() {
                     toleratedOverlayWindowId = event.windowId
                 } else {
                     // No package name at INFO: it records which app the user opened after browsing.
-                    Log.i(TAG, "Window changed away from a tracked browser; ending session")
+                    if (visitOpen) Log.i(TAG, "Window changed away from a tracked browser; ending session")
                     lastWindowId = event.windowId
                     toleratedOverlayWindowId = null
                     handleUrl(null, newBrowser = null)
@@ -353,6 +397,13 @@ class WebWatcher : AccessibilityService() {
                 }
             } else {
                 handleUrl(newUrl, newBrowser = browser)
+            }
+
+            // Most events arrive while lookups are throttled; check that before fetching a root.
+            val wait = titleGate.remainingDelay(sessionTracker.hasTitle)
+            if (wait > 0L) {
+                scheduleTitleLookup(browser, wait)
+                return
             }
 
             // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
