@@ -11,6 +11,9 @@
     <color name="chrome_on_light">#000000</color>
     <color name="chrome_on_dark">#E9EBF0</color>
 
+    <!-- Lines between the permissions. MaterialDivider's default needs a Material theme. -->
+    <color name="onboarding_divider">#1F000000</color>
+
     <!-- API key box on the Auth settings screen. -->
     <color name="api_key_background">#AAAAAA</color>
 
