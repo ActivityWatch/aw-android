@@ -426,9 +426,10 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun rememberPageWindow(windowId: Int) {
-        // The probe retry's synthetic event has no window (-1).
-        if (windowId == -1 || windowId == pageWindowId) return
-        pageWindowId = windowId
+        if (windowId == pageWindowId) return
+        // The probe retry's synthetic event has no window (-1). Forget the previous page's
+        // window then: comparing against it would end the new visit.
+        pageWindowId = windowId.takeIf { it != -1 }
         pageBounds.setEmpty()
         windows.find { it.id == windowId }?.getBoundsInScreen(pageBounds)
     }

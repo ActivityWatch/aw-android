@@ -44,8 +44,12 @@ class WebWatcherChromeDialogTest {
         tracker().handleUrl("example.org", chrome)
         field("lastWindowId").set(service, browserWindow)
         showWindow(browserWindow, fullScreen)
+        rememberPageWindow(browserWindow)
+    }
+
+    private fun rememberPageWindow(id: Int) {
         WebWatcher::class.java.getDeclaredMethod("rememberPageWindow", Int::class.javaPrimitiveType)
-            .apply { isAccessible = true }.invoke(service, browserWindow)
+            .apply { isAccessible = true }.invoke(service, id)
     }
 
     // Bounds measured with Chrome 113 on Android 14. While the menu is open Android lists
@@ -145,5 +149,18 @@ class WebWatcherChromeDialogTest {
         service.onAccessibilityEvent(event(chrome, browserWindow))
 
         assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a url without a window id is not compared with the previous page's window`() {
+        startChromeVisit()
+        // The probe retry reads a second browser's URL without a window id.
+        tracker().handleUrl("example.com", firefox)
+        rememberPageWindow(-1)
+        showWindow(dialogWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(firefox, tracker().currentBrowser)
     }
 }
