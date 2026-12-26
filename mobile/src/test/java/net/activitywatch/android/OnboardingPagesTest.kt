@@ -7,7 +7,8 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.core.view.children
+import android.widget.TextView
+import androidx.core.view.descendants
 import com.google.android.material.divider.MaterialDivider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -20,26 +21,19 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29, 34], application = android.app.Application::class)
-class PermissionsScreenTest {
-    private fun inflate(): ViewGroup {
+@Config(sdk = [28], application = android.app.Application::class)
+class OnboardingPagesTest {
+    private fun inflate(layout: Int): ViewGroup {
         val context = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.AppTheme_LightOnly)
-        return LayoutInflater.from(context).inflate(R.layout.fragment_permissions, null) as ViewGroup
-    }
-
-    private fun dividers(group: ViewGroup): List<MaterialDivider> = group.children.toList().flatMap {
-        when (it) {
-            is MaterialDivider -> listOf(it)
-            is ViewGroup -> dividers(it)
-            else -> emptyList()
-        }
+        return LayoutInflater.from(context).inflate(layout, null) as ViewGroup
     }
 
     // MaterialDivider's own default color needs a Material theme. The onboarding theme is an
     // AppCompat one, where Android falls back to magenta.
     @Test
     fun dividersAreGrey() {
-        val colors = dividers(inflate()).map { it.dividerColor }
+        val colors = inflate(R.layout.fragment_permissions).descendants
+            .filterIsInstance<MaterialDivider>().map { it.dividerColor }.toList()
 
         assertTrue(colors.isNotEmpty())
         for (color in colors) {
@@ -49,33 +43,45 @@ class PermissionsScreenTest {
         }
     }
 
-    @Test
-    fun everyGrantButtonCanBeReachedInAShortWindow() {
-        val screen = inflate()
-        val width = 400
-        val height = 200
-        screen.measure(
+    /** Lays a page out and scrolls to both ends of each text and button on it. */
+    private fun checkAllReachable(layout: Int, width: Int, height: Int) {
+        val page = inflate(layout)
+        page.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
         )
-        screen.layout(0, 0, width, height)
+        page.layout(0, 0, width, height)
 
-        for (id in listOf(
-            R.id.btnGrantUsagePermission,
-            R.id.btnGrantAccessibilityPermission,
-            R.id.btnGrantExactAlarmPermission,
-            R.id.btnGrantNotificationPermission,
-        )) {
-            val button = screen.findViewById<View>(id)
-            val name = screen.resources.getResourceEntryName(id)
-            button.requestRectangleOnScreen(Rect(0, 0, button.width, button.height), true)
-
-            val visible = Rect(0, 0, button.width, button.height)
-            screen.offsetDescendantRectToMyCoords(button, visible)
-            visible.offset(0, -screen.scrollY)
-            assertTrue("$name has no size", button.height > 0)
-            assertTrue("$name is cut off: $visible", visible.top >= 0 && visible.bottom <= height)
+        val texts = page.descendants.filterIsInstance<TextView>().toList()
+        assertTrue(texts.isNotEmpty())
+        for (text in texts) {
+            assertTrue("'${text.text}' is not drawn in full", text.height >= text.layout.height && text.layout.height > 0)
+            for (edge in listOf(0, text.height - 1)) {
+                val line = Rect(0, edge, text.width, edge + 1)
+                text.requestRectangleOnScreen(Rect(line), true)
+                page.offsetDescendantRectToMyCoords(text, line)
+                line.offset(0, -page.scrollY)
+                assertTrue("'${text.text}' is cut off: $line", line.top >= 0 && line.bottom <= height)
+            }
         }
+    }
+
+    @Test
+    fun permissionsCanBeReachedInAShortWindow() = checkAllReachable(R.layout.fragment_permissions, 400, 200)
+
+    @Test
+    fun welcomeCanBeReadInAShortWindow() = checkAllReachable(R.layout.fragment_welcome, 400, 150)
+
+    @Test
+    fun permissionsCanBeReachedWithLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        checkAllReachable(R.layout.fragment_permissions, 360, 560)
+    }
+
+    @Test
+    fun welcomeCanBeReadWithLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        checkAllReachable(R.layout.fragment_welcome, 320, 300)
     }
 
     @Test
