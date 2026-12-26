@@ -57,6 +57,18 @@ private val DEFAULT_ALERTS = listOf(
     CategoryAlert("YouTube",  "📺 YouTube", listOf(30, 60)),
 )
 
+private fun defaultAlertsJson(): JSONArray = JSONArray().apply {
+    for (alert in DEFAULT_ALERTS) {
+        put(
+            JSONObject()
+                .put("category", alert.category ?: "All")
+                .put("label", alert.label)
+                .put("thresholds_minutes", JSONArray(alert.thresholdMinutes))
+                .put("positive", alert.positive)
+        )
+    }
+}
+
 internal fun parseAlerts(json: String): List<CategoryAlert> = parseAlertArray(JSONArray(json), legacy = true)
 
 private fun parseAlertArray(alerts: JSONArray, legacy: Boolean): List<CategoryAlert> =
@@ -110,16 +122,20 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
  * The `aw-notify` setting to store once for the opt-in migration
  * (ActivityWatch/activitywatch#1435), or null when nothing should be written.
  *
- * A missing setting becomes an explicit flag: upgraded installs keep their
- * default-on alerts, fresh installs start disabled. An object with `alerts` but
- * without `enabled` predates the flag and was being honored, so it is marked
+ * A missing setting becomes an explicit flag with the canonical default `alerts`
+ * array (required by aw-webui's `parseAwNotifyConfig`): upgraded installs keep
+ * their default-on alerts, fresh installs start disabled. An object with `alerts`
+ * but without `enabled` predates the flag and was being honored, so it is marked
  * enabled. Objects without `alerts` previously failed closed and stay untouched,
  * as do explicit flags, legacy arrays, and malformed values.
  */
 internal fun notifyOptInMigrationValue(current: String, isUpgrade: Boolean): String? {
     val value = current.trim()
     if (value.isEmpty() || value == "null") {
-        return JSONObject().put("enabled", isUpgrade).toString()
+        return JSONObject()
+            .put("enabled", isUpgrade)
+            .put("alerts", defaultAlertsJson())
+            .toString()
     }
     if (!value.startsWith("{")) return null
     val config = try {
