@@ -19,11 +19,24 @@ import org.robolectric.shadows.ShadowAccessibilityNodeInfo
 @Config(sdk = [28], application = android.app.Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class FirefoxTitleTest {
-    private val browser = "org.mozilla.firefox"
+    private val browser = FIREFOX_STABLE_PACKAGE
     private val service = Robolectric.buildService(WebWatcher::class.java).get()
 
+    // Android only hands out sealed nodes, and looking up a view by its id refuses any other.
+    private fun seal(node: AccessibilityNodeInfo) {
+        AccessibilityNodeInfo::class.java.getDeclaredMethod("setSealed", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(node, true)
+    }
+
     @Test
-    fun `page title is read from the window root even when the event has no source`() {
+    fun `all Firefox channels read the page title from the window root even without an event source`() {
+        for (browser in FIREFOX_PACKAGES) {
+            assertVisitIsReadFromWindowRoot(browser)
+        }
+    }
+
+    private fun assertVisitIsReadFromWindowRoot(browser: String) {
+        val service = Robolectric.buildService(WebWatcher::class.java).get()
         val root = AccessibilityNodeInfo.obtain().apply { packageName = browser }
         val page = AccessibilityNodeInfo.obtain().apply {
             className = "android.webkit.WebView"
@@ -43,8 +56,9 @@ class FirefoxTitleTest {
         service.onAccessibilityEvent(event)
         val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
             .apply { isAccessible = true }.get(service) as BrowserSessionTracker
-        val completed = tracker.handleUrl(null, null)!!
+        val completed = checkNotNull(tracker.handleUrl(null, null)) { "No visit recorded for $browser" }
         assertEquals("example.org/a", completed.url)
+        assertEquals(browser, completed.browser)
         assertEquals("Page A", completed.title)
     }
 
@@ -108,6 +122,8 @@ class FirefoxTitleTest {
             text = "Page A"
         }
         shadowOf(firefoxRoot).addChild(page)
+        seal(foreignRoot)
+        seal(firefoxRoot)
         val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
             .apply { isAccessible = true }.get(service) as BrowserSessionTracker
         tracker.handleUrl("example.org/a", browser)
@@ -135,6 +151,7 @@ class FirefoxTitleTest {
             className = "android.webkit.WebView"
             text = "Wrong title"
         }
+        seal(root)
         shadowOf(service).setRootInActiveWindow(root)
         val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
             .apply { isAccessible = true }.get(service) as BrowserSessionTracker
