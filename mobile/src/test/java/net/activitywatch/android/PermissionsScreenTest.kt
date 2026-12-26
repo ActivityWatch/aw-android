@@ -2,6 +2,7 @@ package net.activitywatch.android
 
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
@@ -12,8 +13,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -73,5 +76,16 @@ class PermissionsScreenTest {
             assertTrue("$name has no size", button.height > 0)
             assertTrue("$name is cut off: $visible", visible.top >= 0 && visible.bottom <= height)
         }
+    }
+
+    @Test
+    fun pagesEndAboveTheButtons() {
+        val activity = Robolectric.buildActivity(OnboardingActivity::class.java).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        val pager = activity.findViewById<View>(R.id.viewPager)
+        val next = activity.findViewById<View>(R.id.nextButton)
+
+        assertTrue("Page has no height", pager.height > 0)
+        assertTrue("Page ends at ${pager.bottom}, button starts at ${next.top}", pager.bottom <= next.top)
     }
 }
