@@ -259,12 +259,17 @@ class RustInterface(context: Context? = null) {
         Log.w(TAG, "Server started")
     }
 
-    fun createBucketHelper(bucket_id: String, type: String, client: String = "aw-android") {
+    /** See [createBucketsHelper]. */
+    fun createBucketHelper(bucket_id: String, type: String, client: String = "aw-android"): Boolean =
         createBucketsHelper(mapOf(bucket_id to type), client)
-    }
 
-    /** Creates any of [buckets] (id to type) that don't exist yet, listing buckets once. */
-    fun createBucketsHelper(buckets: Map<String, String>, client: String = "aw-android") {
+    /**
+     * Creates any of [buckets] (id to type) that don't exist yet, listing buckets once.
+     *
+     * @return true when every bucket exists afterwards; false when the buckets couldn't be
+     *   listed or one couldn't be created, so a caller that needs them can retry.
+     */
+    fun createBucketsHelper(buckets: Map<String, String>, client: String = "aw-android"): Boolean {
         val context =
             appContext
                 ?: throw IllegalStateException(
@@ -275,8 +280,9 @@ class RustInterface(context: Context? = null) {
             getBucketsJSON().keys().asSequence().toSet()
         } catch (e: JSONException) {
             Log.e(TAG, "Not creating buckets ${buckets.keys}: ${e.message}")
-            return
+            return false
         }
+        var allExist = true
         for ((bucket_id, type) in buckets) {
             if (bucket_id in existing) {
                 Log.i(TAG, "Bucket with ID '$bucket_id', already existed. Not creating.")
@@ -286,8 +292,10 @@ class RustInterface(context: Context? = null) {
                         """{"id": "$bucket_id", "type": "$type", "hostname": "$hostname", "client": "$client"}"""
                     )
                 Log.w(TAG, msg)
+                if (writeErrorOf(msg) != null) allExist = false
             }
         }
+        return allExist
     }
 
     /**
