@@ -17,21 +17,17 @@ internal class TitleLookupGate(
 
     /**
      * Milliseconds to wait before the next lookup: 0 means look up now (and the lookup is
-     * recorded), null means never for this browser.
+     * recorded). Firefox follows the same throttling as other browsers now that its
+     * page title can be read from the active window root.
      */
+    @Suppress("UNUSED_PARAMETER") // Keep the scheduling call sites' browser identity explicit.
     fun delayBeforeLookup(browser: String, hasTitle: Boolean): Long? {
-        // See WebWatcher.findWebView: the lookup never matches Firefox.
-        if (browser == FIREFOX_PACKAGE) return null
         val current = now()
         val interval = if (hasTitle) TITLE_RECHECK_MS else TITLE_LOOKUP_MS
         val wait = lastLookup?.let { interval - (current - it) } ?: 0L
         if (wait > 0) return wait
         lastLookup = current
         return 0L
-    }
-
-    companion object {
-        const val FIREFOX_PACKAGE = "org.mozilla.firefox"
     }
 }
 

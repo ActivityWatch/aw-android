@@ -19,11 +19,11 @@ internal const val MAX_TRAVERSAL_DEPTH = 64
 
 // Total number of nodes a traversal may obtain: the root, plus one per getChild() call.
 // A depth bound alone does not help against a wide tree, and this deliberately counts
-// *every* getChild() — including calls that return null and calls for a node too deep to
-// descend into — because each one is a binder round-trip on the accessibility service's
-// main thread. Counting only the nodes we actually visit would let a stale node with
-// thousands of null children, or a very wide node sitting at the depth bound, stall that
-// thread just as badly.
+// *every* getChild() — including calls that return null — because each one is a binder
+// round-trip on the accessibility service's main thread. Counting only the nodes we
+// actually visit would let a stale node with thousands of null children stall that thread
+// just as badly. Children past MAX_TRAVERSAL_DEPTH - 1 are pruned via childCount before
+// getChild() is ever called.
 internal const val MAX_TRAVERSAL_NODES = 2000
 
 // The operations the traversal core needs from a node. Exists so the core can be exercised
@@ -62,9 +62,18 @@ private fun <T : Any> traverse(
     root: T,
     ops: NodeOps<T>,
     onLimit: (String) -> Unit,
+    descendInto: (T) -> Boolean = { true },
     visit: (T, Int) -> Boolean,
 ): T? {
     if (visit(root, 0)) return root
+    if (!descendInto(root)) return null
+
+    val rootChildren = ops.childCount(root)
+    if (rootChildren <= 0) return null
+    if (1 >= MAX_TRAVERSAL_DEPTH) {
+        onLimit("Accessibility tree traversal truncated: hit depth limit ($MAX_TRAVERSAL_DEPTH) after obtaining 1 nodes")
+        return null
+    }
 
     var depthLimited = false
     var budgetExceeded = false
@@ -73,7 +82,7 @@ private fun <T : Any> traverse(
     var obtained = 1
     var claimed: T? = null
     val stack = ArrayList<Frame<T>>()
-    stack.add(Frame(root, depth = 0, childCount = ops.childCount(root), owned = false))
+    stack.add(Frame(root, depth = 0, childCount = rootChildren, owned = false))
 
     while (stack.isNotEmpty()) {
         val frame = stack[stack.size - 1]
@@ -89,16 +98,25 @@ private fun <T : Any> traverse(
         obtained++
         val child = ops.getChild(frame.node, frame.nextChild++) ?: continue
         val childDepth = frame.depth + 1
-        if (childDepth >= MAX_TRAVERSAL_DEPTH) {
-            depthLimited = true
-            ops.recycle(child)
-            continue
-        }
         if (visit(child, childDepth)) {
             claimed = child
             break
         }
-        stack.add(Frame(child, childDepth, ops.childCount(child), owned = true))
+        if (!descendInto(child)) {
+            ops.recycle(child)
+            continue
+        }
+        val grandChildren = ops.childCount(child)
+        if (grandChildren <= 0) {
+            ops.recycle(child)
+            continue
+        }
+        if (childDepth + 1 >= MAX_TRAVERSAL_DEPTH) {
+            depthLimited = true
+            ops.recycle(child)
+            continue
+        }
+        stack.add(Frame(child, childDepth, grandChildren, owned = true))
     }
 
     // Unwind whatever is left when we broke out early: every node still on the stack except
@@ -122,13 +140,15 @@ private fun <T : Any> traverse(
 }
 
 // Depth-first search for the first node (`root` itself, or a descendant) matching
-// `predicate`. See traverse() for the bounds and the recycle contract.
+// `predicate`. A descendant for which `descendInto` returns false is still tested, but its
+// children are never fetched. See traverse() for the bounds and the recycle contract.
 internal fun <T : Any> findNodeIn(
     root: T,
     ops: NodeOps<T>,
     onLimit: (String) -> Unit,
+    descendInto: (T) -> Boolean = { true },
     predicate: (T) -> Boolean,
-): T? = traverse(root, ops, onLimit) { node, _ -> predicate(node) }
+): T? = traverse(root, ops, onLimit, descendInto) { node, _ -> predicate(node) }
 
 // Depth-first visit of `root` and every descendant. See traverse() for the bounds and the
 // recycle contract.
@@ -149,8 +169,11 @@ private val logLimit: (String) -> Unit = { Log.w(TAG, it) }
 // Depth-first search for the first descendant (including `node` itself) matching
 // `predicate`. Every rejected node visited along the way is recycled; the matching node is
 // left un-recycled for the caller to use and eventually recycle.
-internal fun findNode(node: AccessibilityNodeInfo, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? =
-    findNodeIn(node, AccessibilityNodeOps, logLimit, predicate)
+internal fun findNode(
+    node: AccessibilityNodeInfo,
+    descendInto: (AccessibilityNodeInfo) -> Boolean = { true },
+    predicate: (AccessibilityNodeInfo) -> Boolean,
+): AccessibilityNodeInfo? = findNodeIn(node, AccessibilityNodeOps, logLimit, descendInto, predicate)
 
 // Depth-first visit of `node` and every descendant. `node` itself is left for the caller to
 // recycle (they own that reference); every descendant is recycled once its own subtree has

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
@@ -192,6 +193,13 @@ class SyncInterface(context: Context) {
      * window to at most the file currently being written when cancellation is requested.
      */
     @Volatile private var cancelRequested = false
+
+    /**
+     * True while this instance's full sync holds [syncInFlight]. The guard is shared by every
+     * instance, so [cancel] must only release it when this instance owns it and its queued
+     * task was removed before starting.
+     */
+    @Volatile private var holdsSyncGuard = false
     
     /**
      * Legacy-folder migration is deferred to the first sync operation instead of
@@ -221,6 +229,9 @@ class SyncInterface(context: Context) {
                     "${result.failed} legacy-folder migration action(s) failed; " +
                         "retrying on the next sync",
                 )
+                // Never publish a journaled temporary, but a failed stale-folder
+                // cleanup must not prevent an otherwise usable native sync.
+                if (result.recoveryPending) throw IOException("Legacy sync-folder rename incomplete")
             }
         }
     }
@@ -316,24 +327,37 @@ class SyncInterface(context: Context) {
         mirrorBeforeCallback: Boolean,
         callback: (Boolean, String) -> Unit
     ) {
+        if (cancelRequested) {
+            Log.i(TAG, "Sync cancelled before starting")
+            callback(false, "sync cancelled")
+            return
+        }
         if (!syncInFlight.compareAndSet(false, true)) {
             Log.i(TAG, "Sync already in flight; skipping concurrent call")
             callback(false, "skipped: sync already in flight")
             return
         }
-        val hostname = getDeviceName()
-        performSyncAsync(
-            "Full Sync",
-            { success, message ->
-                syncInFlight.set(false)
-                // Status persistence now happens in performSyncAsync, which has the
-                // parsed SyncReport; building it here again would discard the counts.
-                callback(success, message)
-            },
-            mirrorBeforeCallback
-        ) {
-            resetStagingOnce(hostname)
-            syncBoth(ServerPort.value, hostname)
+        holdsSyncGuard = true
+        try {
+            val hostname = getDeviceName()
+            performSyncAsync(
+                "Full Sync",
+                { success, message ->
+                    holdsSyncGuard = false
+                    syncInFlight.set(false)
+                    // Status persistence now happens in performSyncAsync, which has the
+                    // parsed SyncReport; building it here again would discard the counts.
+                    callback(success, message)
+                },
+                mirrorBeforeCallback
+            ) {
+                resetStagingOnce(hostname)
+                syncBoth(ServerPort.value, hostname)
+            }
+        } catch (t: Throwable) {
+            holdsSyncGuard = false
+            syncInFlight.set(false)
+            throw t
         }
     }
     
@@ -359,7 +383,8 @@ class SyncInterface(context: Context) {
     fun cancel() {
         cancelRequested = true
         val notStarted = activeExecutor?.shutdownNow().orEmpty()
-        if (notStarted.isNotEmpty()) {
+        if (holdsSyncGuard && notStarted.isNotEmpty()) {
+            holdsSyncGuard = false
             syncInFlight.set(false)
         }
     }
@@ -374,10 +399,19 @@ class SyncInterface(context: Context) {
         activeExecutor = executor
         val handler = Handler(Looper.getMainLooper())
 
-        // cancel() can land between publishing activeExecutor and this submission. The
-        // executor is then already shut down, the task never runs, and shutdownNow()
-        // reported nothing to clear, so report the failure here: the callback is what
-        // releases syncInFlight.
+        // cancel() can land before activeExecutor was published or between publishing it
+        // and submitting the task. In either case avoid running a cancelled sync and make
+        // sure the callback still runs to release syncInFlight.
+        if (cancelRequested) {
+            executor.shutdownNow()
+            Log.i(TAG, "$operation cancelled before submission")
+            handler.post { callback(false, "sync cancelled") }
+            return
+        }
+
+        // cancel() can land between the check above and this submission. The executor is
+        // then already shut down, the task never runs, and shutdownNow() reported nothing
+        // to clear, so report the failure here: the callback is what releases syncInFlight.
         try {
             executor.execute {
                 Log.i(TAG, "Starting sync operation: $operation")
@@ -385,8 +419,23 @@ class SyncInterface(context: Context) {
                 // a successful sync, the failure status must still carry the report
                 // (counts/warnings) instead of erasing what the pass actually did.
                 var nativeStatus: SyncStatus? = null
+                // The native sync can't be interrupted once it starts, so a cancelled worker
+                // must not reach it: anything it started would outlive the worker and hold
+                // syncInFlight until it finished.
+                fun cancelledBefore(step: String): Boolean {
+                    if (!cancelRequested) return false
+                    Log.i(TAG, "$operation cancelled before $step")
+                    handler.post { callback(false, "sync cancelled") }
+                    return true
+                }
                 try {
+                    if (cancelledBefore("setup")) return@execute
+                    // Alarm workers can recreate the process without BackgroundService.
+                    // Start and probe the local HTTP server before JNI tries to pull/push.
+                    ensureSyncServer(appContext)
+                    // Can wait on a shared lock and scan folders, so cancel() may land here.
                     ensureLegacyFoldersMigrated()
+                    if (cancelledBefore("native execution")) return@execute
                     val response = syncFn()
                     val status = SyncStatus.fromJniResponse(response, System.currentTimeMillis())
                     nativeStatus = status
@@ -412,7 +461,7 @@ class SyncInterface(context: Context) {
                     }
                     persistSyncStatus(status)
                     handler.post { callback(success, message) }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     val native = nativeStatus
                     val status = if (native != null && native.success) {
                         // The native sync itself completed; this failure came from the
@@ -422,18 +471,18 @@ class SyncInterface(context: Context) {
                         native.copy(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("$step: ${e.message}"),
+                            error = SyncStatus.normalizeError("$step: ${t.message}"),
                         )
                     } else {
                         SyncStatus(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("Exception: ${e.message}"),
+                            error = SyncStatus.normalizeError("${t.javaClass.simpleName}: ${t.message}"),
                         )
                     }
                     persistSyncStatus(status)
                     handler.post {
-                        Log.e(TAG, "$operation failed", e)
+                        Log.e(TAG, "$operation failed", t)
                         callback(false, status.error ?: "sync failed")
                     }
                 } finally {
@@ -506,7 +555,7 @@ class SyncInterface(context: Context) {
         val manifestFile = File(appContext.filesDir, SAF_MIRROR_MANIFEST)
         val previous = loadSafMirrorManifest(manifestFile, uriStr)
         val written = HashMap<String, SafMirrorStamp>()
-        mirrorDirectory(File(syncDir), safDir, "", previous, written, counts)
+        val mirroredDirectories = mirrorDirectory(File(syncDir), safDir, "", previous, written, counts)
         // Saved before the error checks below so a partial pass still records what it wrote.
         saveSafMirrorManifest(manifestFile, uriStr, written)
         Log.i(TAG, "SAF mirror: copied=${counts[0]} skipped=${counts[1]} unchanged=${counts[2]} → $uriStr")
@@ -522,13 +571,20 @@ class SyncInterface(context: Context) {
         // partial mirror could drop data the local copy still holds. If the
         // local legacy folder could not be renamed, it is deleted here each run
         // after being mirrored, so the Syncthing-visible fork stays gone.
-        deleteStaleSafDatabaseFiles(safDir)
-        deleteStaleSafHostnameDirs(safDir)
+        val hostname = getDeviceName()
+        val hostnameNames = mirroredDirectories.keys.filterTo(mutableSetOf()) { '/' !in it }
+        val ownHostnameName = mirroredHostnameName(hostnameNames, hostname) {
+            SanitizedHostnameMigration.isCaseFoldedSameDir(File(syncDir), it, hostname)
+        } ?: return
+        val ownHostnameDir = mirroredDirectories.getValue(ownHostnameName)
+        deleteStaleSafDatabaseFiles(mirroredDirectories, ownHostnameName)
+        deleteStaleSafHostnameDirs(safDir, ownHostnameDir)
     }
 
     /**
      * Recursively mirror [sourceDir] into [destDir], creating subdirectories as needed so the
      * `<device_id>/` layout aw-sync produces is reproduced verbatim in the SAF tree.
+     * Returns actual destinations keyed by their source-relative directory paths.
      */
     private fun mirrorDirectory(
         sourceDir: File,
@@ -537,22 +593,31 @@ class SyncInterface(context: Context) {
         previous: Map<String, SafMirrorStamp>,
         written: MutableMap<String, SafMirrorStamp>,
         counts: IntArray,
-    ) {
-        val entries = sourceDir.listFiles() ?: return
+    ): Map<String, DocumentFile> {
+        val entries = sourceDir.listFiles() ?: throw IOException("Could not list ${sourceDir.path}")
         // One listing per directory. DocumentFile.findFile() re-lists the directory and
         // queries every child's name on each call, which made each entry cost a full scan.
         val destEntries = destDir.listFiles().associateBy { it.name }
+        val matches = SafMirrorCleanup.matchChildren(
+            entries.map { it.name },
+            destEntries.keys.filterNotNull(),
+            destEntries.filterValues { it.isDirectory }.keys.filterNotNull(),
+            entries.filter { it.isDirectory }.map { it.name },
+        )
+        val mirroredDirs = mutableMapOf<String, DocumentFile>()
 
         for (entry in entries) {
             if (cancelRequested) {
                 Log.i(TAG, "SAF mirror cancelled; stopping before ${entry.name}")
-                return
+                return mirroredDirs
             }
             try {
                 if (entry.isDirectory) {
                     // Reuse an existing subdirectory if present; otherwise create it. A
                     // non-directory of the same name cannot be mirrored into.
-                    val existing = destEntries[entry.name]
+                    // Fall back to a case-only variant: case-insensitive
+                    // storage would otherwise uniquify the new name (#402).
+                    val existing = matches[entry.name]?.let { destEntries[it] }
                     val subDir = when {
                         existing != null && existing.isDirectory -> existing
                         existing != null -> {
@@ -567,7 +632,26 @@ class SyncInterface(context: Context) {
                         counts[1]++
                         continue
                     }
-                    mirrorDirectory(entry, subDir, "$relativeDir${entry.name}/", previous, written, counts)
+                    // Providers may alias a requested name or silently uniquify it.
+                    // Fail rather than merge two source trees or report a misleading success.
+                    if ((existing == null && subDir.name != entry.name) ||
+                        mirroredDirs.values.any { it.uri == subDir.uri } ||
+                        matches.any { (source, dest) ->
+                            source != entry.name && destEntries[dest]?.uri == subDir.uri
+                        }
+                    ) {
+                        Log.w(TAG, "SAF cannot represent distinct directory ${entry.name}")
+                        // SAF has no atomic delete-if-empty operation. A peer can
+                        // populate even a fresh directory after we list it, and
+                        // DocumentFile.delete() may recursively delete its files.
+                        // Leave rejected directories rather than risk peer data.
+                        counts[1]++
+                        continue
+                    }
+                    mirroredDirs[relativeDir + entry.name] = subDir
+                    mirroredDirs.putAll(
+                        mirrorDirectory(entry, subDir, "$relativeDir${entry.name}/", previous, written, counts)
+                    )
                 } else {
                     // Reuse an existing file if present; otherwise create a new one. A
                     // same-named DIRECTORY must be rejected rather than written into: an
@@ -602,6 +686,15 @@ class SyncInterface(context: Context) {
                         counts[1]++
                         continue
                     }
+                    // Providers can silently uniquify or rename created files (e.g. "sync (1).db").
+                    // Writing into a renamed file would be deleted immediately by stale-DB cleanup
+                    // while falsely reporting success.
+                    if (existingFile == null && dest.name != entry.name) {
+                        Log.w(TAG, "SAF created '${dest.name}' instead of '${entry.name}'; refusing renamed mirror file")
+                        dest.delete()
+                        counts[1]++
+                        continue
+                    }
                     val out = appContext.contentResolver.openOutputStream(dest.uri, "wt")
                     if (out == null) {
                         Log.w(TAG, "Null output stream for ${entry.name} in SAF dir")
@@ -622,6 +715,7 @@ class SyncInterface(context: Context) {
                 counts[1]++
             }
         }
+        return mirroredDirs
     }
 
     fun getSyncDirectory(): String = syncDir
@@ -649,10 +743,13 @@ class SyncInterface(context: Context) {
     /**
      * Remove database files that the additive SAF mirror left behind in this device's directory.
      *
-     * The hostname and device-id lookups deliberately descend to exactly one locally owned
-     * directory. Peer hostname and device-id directories are never enumerated or mutated.
+     * Use the actual mirrored destination for exactly one locally owned directory,
+     * including case-only device-id matches. Peer directories are never cleaned.
      */
-    private fun deleteStaleSafDatabaseFiles(safDir: DocumentFile) {
+    private fun deleteStaleSafDatabaseFiles(
+        mirroredDirectories: Map<String, DocumentFile>,
+        ownHostnameName: String,
+    ) {
         val hostname = getDeviceName()
         val deviceId = localDeviceId()
         if (deviceId == null) {
@@ -676,8 +773,9 @@ class SyncInterface(context: Context) {
                 ?: throw IOException("Could not list local own-device sync directory")
         val localFileNames = localEntries.filter { it.isFile }.mapTo(mutableSetOf()) { it.name }
 
-        val safHostnameDir = safDir.findFile(hostname)?.takeIf { it.isDirectory } ?: return
-        val safDeviceDir = safHostnameDir.findFile(deviceId)?.takeIf { it.isDirectory } ?: return
+        val safDeviceDir = mirroredDeviceDirectory(mirroredDirectories, ownHostnameName, deviceId) {
+            SanitizedHostnameMigration.isCaseFoldedSameDir(File(syncDir, ownHostnameName), it, deviceId)
+        } ?: return
         if (cancelRequested) throw IOException("SAF mirror cancelled")
         val safFiles =
             safDeviceDir.listFiles().filter { !it.isDirectory && it.name != null }.associateBy {
@@ -694,7 +792,7 @@ class SyncInterface(context: Context) {
         }
     }
 
-    private fun deleteStaleSafHostnameDirs(safDir: DocumentFile) {
+    private fun deleteStaleSafHostnameDirs(safDir: DocumentFile, mirroredHostnameDir: DocumentFile) {
         val current = getDeviceName()
         val legacy =
             SanitizedHostnameMigration.legacyHostnames(
@@ -703,18 +801,27 @@ class SyncInterface(context: Context) {
                 android.os.Build.MODEL,
             )
         val deviceId = localDeviceId()
-        for (name in legacy) {
+        val mirroredName = mirroredHostnameDir.name ?: return
+        for (name in SafMirrorCleanup.staleSafHostnames(legacy, mirroredName)) {
             val stale = safDir.findFile(name) ?: continue
-            if (!stale.isDirectory) continue
+            if (!stale.isDirectory || stale.uri == mirroredHostnameDir.uri) continue
             val removed =
                 if (deviceId != null) {
                     // Scoped deletion: only remove this device's subdirectory, and
                     // only drop the hostname dir itself when nothing else remains.
-                    // A dir holding other devices' data is never destroyed.
-                    val deviceDir = stale.findFile(deviceId)
-                    val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
-                    val empty = stale.listFiles().isEmpty()
-                    deviceGone && (!empty || stale.delete())
+                    // Verify via ContentResolver.query directly so a transient SAF query
+                    // failure (which DocumentFile.listFiles() silently maps to emptyArray())
+                    // can never trigger recursive deletion of peer data.
+                    val initialCount = querySafChildCountOrNull(stale)
+                    if (initialCount == null) {
+                        Log.w(TAG, "Leaving stale SAF hostname dir '$name'; could not verify contents")
+                        false
+                    } else {
+                        val deviceDir = stale.findFile(deviceId)
+                        val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
+                        val remainingCount = if (deviceGone) querySafChildCountOrNull(stale) else null
+                        deviceGone && remainingCount != null && (remainingCount > 0 || stale.delete())
+                    }
                 } else {
                     // Without the local device id we cannot tell whether a legacy
                     // hostname dir belongs to this device; deleting it wholesale
@@ -727,6 +834,31 @@ class SyncInterface(context: Context) {
             } else {
                 Log.w(TAG, "Could not remove stale SAF hostname dir '$name'")
             }
+        }
+    }
+
+    private fun querySafChildCountOrNull(dir: DocumentFile): Int? {
+        return try {
+            val uri = dir.uri
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return null
+                return File(path).listFiles()?.size
+            }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                uri,
+                DocumentsContract.getDocumentId(uri),
+            )
+            val cursor = appContext.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            ) ?: return null
+            cursor.use { SafMirrorCleanup.completeChildCount(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not verify SAF directory children for ${dir.name}: ${e.message}")
+            null
         }
     }
 
@@ -743,6 +875,27 @@ class SyncInterface(context: Context) {
         File(appContext.filesDir, "device_id").takeIf { it.isFile }?.readText()?.trim()?.takeIf {
             it.isNotEmpty()
         }
+}
+
+/** Resolve the listed local hostname, but never conflate two real case variants. */
+internal fun mirroredHostnameName(
+    listed: Set<String>,
+    hostname: String,
+    isSameLocalDirectory: (String) -> Boolean,
+): String? = if (hostname in listed) hostname else listed.singleOrNull(isSameLocalDirectory)
+
+/** Resolve an own-device destination using its listed local directory identity. */
+internal fun <T> mirroredDeviceDirectory(
+    directories: Map<String, T>,
+    hostname: String,
+    deviceId: String,
+    isSameLocalDirectory: (String) -> Boolean,
+): T? {
+    val prefix = "$hostname/"
+    val deviceNames = directories.keys.filter { it.startsWith(prefix) }
+        .map { it.removePrefix(prefix) }.filterTo(mutableSetOf()) { '/' !in it }
+    val listedName = mirroredHostnameName(deviceNames, deviceId, isSameLocalDirectory) ?: return null
+    return directories[prefix + listedName]
 }
 
 private const val SAF_MIRROR_MANIFEST = "saf_mirror_manifest.json"

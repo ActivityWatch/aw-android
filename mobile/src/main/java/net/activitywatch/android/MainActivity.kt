@@ -172,6 +172,8 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
             NativeAction.SYNC_SETTINGS -> startActivity(Intent(this, SyncSettingsActivity::class.java))
             NativeAction.AUTH_SETTINGS -> startActivity(Intent(this, AuthSettingsActivity::class.java))
             NativeAction.OPEN_IN_BROWSER -> openDashboardInBrowser()
+            NativeAction.PAUSE_LOGGING -> confirmPauseLiveCollection()
+            NativeAction.RESUME_LOGGING -> resumeLiveCollection()
         }
     }
 
@@ -386,26 +388,33 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
             if (AWPreferences(this).isLiveCollectionPaused()) R.string.resume_live_collection
             else R.string.pause_live_collection
         )
+        // The dashboard menu offers the same action, so tell it which one applies now.
+        (supportFragmentManager.findFragmentById(R.id.fragment_container) as? WebUIFragment)
+            ?.refreshNativeCapabilities()
     }
 
     private fun toggleLiveCollection() {
-        val prefs = AWPreferences(this)
-        if (prefs.isLiveCollectionPaused()) {
-            prefs.setLiveCollectionPaused(false)
-            updateCollectionMenu()
-            Snackbar.make(binding.coordinatorLayout, R.string.live_collection_resumed, Snackbar.LENGTH_LONG).show()
-        } else {
-            androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle(R.string.pause_live_collection)
-                .setMessage(R.string.live_collection_scope)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.pause_live_collection) { _, _ ->
-                    prefs.setLiveCollectionPaused(true)
-                    updateCollectionMenu()
-                    Snackbar.make(binding.coordinatorLayout, R.string.live_collection_paused, Snackbar.LENGTH_LONG).show()
-                }
-                .show()
-        }
+        if (AWPreferences(this).isLiveCollectionPaused()) resumeLiveCollection()
+        else confirmPauseLiveCollection()
+    }
+
+    private fun resumeLiveCollection() {
+        AWPreferences(this).setLiveCollectionPaused(false)
+        updateCollectionMenu()
+        Snackbar.make(binding.coordinatorLayout, R.string.live_collection_resumed, Snackbar.LENGTH_LONG).show()
+    }
+
+    private fun confirmPauseLiveCollection() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.pause_live_collection)
+            .setMessage(R.string.live_collection_scope)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.pause_live_collection) { _, _ ->
+                AWPreferences(this).setLiveCollectionPaused(true)
+                updateCollectionMenu()
+                Snackbar.make(binding.coordinatorLayout, R.string.live_collection_paused, Snackbar.LENGTH_LONG).show()
+            }
+            .show()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

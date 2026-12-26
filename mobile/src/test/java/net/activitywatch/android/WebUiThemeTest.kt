@@ -28,12 +28,20 @@ class WebUiThemeTest {
 
     @Test
     fun themeHookReportsResolvedSchemeAndWatchesStorage() {
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("Android.reportColorScheme"))
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("Android.reportThemeSetting"))
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("localStorage.getItem('theme')"))
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("prefers-color-scheme: dark"))
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("dark.css"))
-        assertTrue(ANDROID_THEME_HOOK_JS.contains("k === 'theme'"))
+        val executableLines = ANDROID_THEME_HOOK_JS
+            .lineSequence()
+            .map { it.trim() }
+            .filterNot { it.startsWith("//") }
+            .joinToString("\n")
+        assertTrue(executableLines.contains("Android.reportColorScheme"))
+        assertTrue(executableLines.contains("Android.reportThemeSetting"))
+        assertTrue(executableLines.contains("localStorage.getItem('theme')"))
+        assertTrue(executableLines.contains("prefers-color-scheme: dark"))
+        assertTrue(executableLines.contains("dark.css"))
+        assertTrue(executableLines.contains("Storage.prototype.setItem = function"))
+        assertTrue(executableLines.contains("origSetItem.call(this, k, v)"))
+        assertTrue(executableLines.contains("this === window.localStorage && k === 'theme'"))
+        assertFalse(executableLines.contains("localStorage.setItem ="))
     }
 
     @Test

@@ -77,6 +77,9 @@ class WebUIFragmentTest {
         assertTrue(ANDROID_EXPORT_HOOK_JS.contains("XMLHttpRequest.prototype"))
         assertTrue(ANDROID_EXPORT_HOOK_JS.contains("var CHUNK = $EXPORT_BRIDGE_CHUNK_SIZE;"))
         assertTrue(EXPORT_BRIDGE_CHUNK_SIZE < 1024 * 1024)
+        // A chunk must not end on a high surrogate (#409): each chunk becomes its
+        // own Java String, so a split pair would arrive as two U+FFFD.
+        assertTrue(ANDROID_EXPORT_HOOK_JS.contains("last >= 0xD800 && last <= 0xDBFF) end--"))
         assertTrue(ANDROID_EXPORT_HOOK_JS.contains("/\\.csv$/i"))
     }
 
@@ -221,13 +224,34 @@ class WebUIFragmentTest {
     }
 
     @Test
-    fun `restore drops a missing in-flight cache instead of delivering the next export`() {
+    fun `restore keeps an evicted in-flight export so its document is not given to the next one`() {
         val dir = createTempDir()
         val first = cachedExport(dir, "first.json", "one")
         val second = cachedExport(dir, "second.json", "two")
         val original = ExportSaveQueue()
         original.enqueue(first)
         original.beginNext()
+        original.enqueue(second)
+        first.cacheFile.delete()
+
+        val restored = ExportSaveQueue()
+        restored.restore(original.snapshot())
+
+        // The first export's picker is still open, so the second must wait for its result.
+        assertNull(restored.beginNext())
+        assertEquals(first, restored.completeInFlight())
+        assertEquals(second, restored.beginNext())
+        assertEquals(second, restored.completeInFlight())
+        assertTrue(restored.isEmpty)
+    }
+
+    @Test
+    fun `restore drops a waiting export whose cache is missing`() {
+        val dir = createTempDir()
+        val first = cachedExport(dir, "first.json", "one")
+        val second = cachedExport(dir, "second.json", "two")
+        val original = ExportSaveQueue()
+        original.enqueue(first)
         original.enqueue(second)
         first.cacheFile.delete()
 
