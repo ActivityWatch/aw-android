@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.util.Log
 import com.jakewharton.threetenabp.AndroidThreeTen
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
@@ -12,6 +13,7 @@ import net.activitywatch.android.parseEventsJSON
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +23,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowUsageStatsManager
 import org.threeten.bp.Instant
 import java.net.URL
@@ -39,6 +42,8 @@ class FailedEventReadTest {
     fun setup() {
         AndroidThreeTen.init(context)
         Datastore.failedBucket = null
+        Datastore.stored = "[]"
+        Datastore.inserted = 0
         Datastore.reads.clear()
         UsageSource.queries = 0
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
@@ -92,6 +97,41 @@ class FailedEventReadTest {
         assertEquals(1, UsageSource.queries)
     }
 
+    // The system log ends up in bug reports, so the apps somebody used must not be in it.
+    private fun logged(tag: String, text: String) =
+        ShadowLog.getLogsForTag(tag).orEmpty().any { text in it.msg }
+
+    @Test
+    fun usedAppsAreLoggedOnlyOnRequest() {
+        for (level in listOf(Log.INFO, Log.DEBUG)) {
+            ShadowLog.clear()
+            ShadowLog.setLoggable(SessionEventWatcher.TAG, level)
+            val watcher = SessionEventWatcher(context)
+            injectDatastore(watcher)
+
+            watcher.insertSessionEvent("org.example.diary", "Diary", startTime = 0, durationMs = 5000)
+
+            assertEquals(level == Log.DEBUG, logged(SessionEventWatcher.TAG, "Diary"))
+        }
+        assertEquals(2, Datastore.inserted)
+    }
+
+    @Test
+    fun lastUsedAppIsLoggedOnlyOnRequest() {
+        Datastore.stored = """[{"timestamp":"$previous","duration":5,"data":{"app":"Diary"}}]"""
+        for (level in listOf(Log.INFO, Log.DEBUG)) {
+            ShadowLog.clear()
+            ShadowLog.setLoggable(UsageStatsWatcher.TAG, level)
+            val watcher = UsageStatsWatcher(context)
+            injectDatastore(watcher)
+
+            runLegacyBatch(watcher)
+
+            assertTrue(logged(UsageStatsWatcher.TAG, "lastUpdated: $previous"))
+            assertEquals(level == Log.DEBUG, logged(UsageStatsWatcher.TAG, "Diary"))
+        }
+    }
+
     private fun runLegacyBatch(watcher: UsageStatsWatcher): Int? {
         val taskClass = Class.forName("net.activitywatch.android.watcher.UsageStatsWatcher\$SendHeartbeatsTask")
         val task = taskClass.getDeclaredConstructor(UsageStatsWatcher::class.java)
@@ -141,6 +181,8 @@ class FailedEventReadTest {
     class Datastore {
         companion object {
             var failedBucket: String? = null
+            var stored = "[]"
+            var inserted = 0
             val reads = mutableListOf<String>()
         }
 
@@ -158,7 +200,12 @@ class FailedEventReadTest {
             reads.add(bucketId)
             return parseEventsJSON(if (bucketId == failedBucket) {
                 """{"error":"read failed"}"""
-            } else "[]")
+            } else stored)
+        }
+
+        @Implementation
+        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
+            inserted++
         }
     }
 }
