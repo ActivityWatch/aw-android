@@ -57,15 +57,19 @@ class WebWatcherChromeDialogTest {
     private val fullScreen = Rect(0, 0, 1080, 2400)
     private val menu = Rect(373, 128, 1080, 2178)
 
-    private fun showWindow(id: Int, bounds: Rect) {
+    private fun window(id: Int, bounds: Rect, active: Boolean = true): AccessibilityWindowInfo {
         val window = AccessibilityWindowInfo.obtain()
         shadowOf(window).apply {
             setId(id)
             setType(AccessibilityWindowInfo.TYPE_APPLICATION)
-            setActive(true)
+            setActive(active)
             setBoundsInScreen(bounds)
         }
-        shadowOf(service).setWindows(listOf(window))
+        return window
+    }
+
+    private fun showWindow(id: Int, bounds: Rect) {
+        shadowOf(service).setWindows(listOf(window(id, bounds)))
     }
 
     private fun windowsChanged() {
@@ -162,5 +166,38 @@ class WebWatcherChromeDialogTest {
         windowsChanged()
 
         assertEquals(firefox, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a popup's url event does not become the page window`() {
+        tracker().handleUrl("example.org", chrome)
+        // A non-focusable popup of Chrome reports the URL while the page stays active.
+        shadowOf(service).setWindows(
+            listOf(window(dialogWindow, menu, active = false), window(browserWindow, fullScreen))
+        )
+        rememberPageWindow(dialogWindow)
+        rememberPageWindow(browserWindow)
+        rememberPageWindow(dialogWindow)
+        // The popup closes; the page is the only window and it is still active.
+        showWindow(browserWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a url event from a window the list does not show yet does not become the page window`() {
+        tracker().handleUrl("example.org", chrome)
+        shadowOf(service).setWindows(emptyList())
+        rememberPageWindow(dialogWindow)
+        // The popup is listed afterwards, next to the page that stayed active.
+        shadowOf(service).setWindows(
+            listOf(window(dialogWindow, menu, active = false), window(browserWindow, fullScreen))
+        )
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
     }
 }

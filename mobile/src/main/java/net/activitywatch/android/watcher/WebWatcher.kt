@@ -429,9 +429,20 @@ class WebWatcher : AccessibilityService() {
         if (windowId == pageWindowId) return
         // The probe retry's synthetic event has no window (-1). Forget the previous page's
         // window then: comparing against it would end the new visit.
-        pageWindowId = windowId.takeIf { it != -1 }
+        if (windowId == -1) {
+            pageWindowId = null
+            pageBounds.setEmpty()
+            return
+        }
+        // Extractors that read the URL from the active root can run on an event from a popup or
+        // panel of the same package while the page stays active, or before the window list has
+        // caught up. Only a listed, active window is known to be the page. Skipping costs
+        // detection until the next URL event; taking the wrong window would end a live visit.
+        val window = windows.find { it.id == windowId }
+        if (window == null || !window.isActive) return
+        pageWindowId = windowId
         pageBounds.setEmpty()
-        windows.find { it.id == windowId }?.getBoundsInScreen(pageBounds)
+        window.getBoundsInScreen(pageBounds)
     }
 
     // Whether another app window has taken the page's place on screen, such as the
