@@ -98,14 +98,24 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
                 .put("url", url)
             writeRemoteUsageConfig(file, current.put("key", key))
             if (!sameDestination) remoteUsageProgress(context).delete()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK,
+            schedule(
+                context,
                 if (sameDestination) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
+            )
+        }
+
+        internal fun restoreIfEnabled(context: Context) = synchronized(remoteUsageLock) {
+            // The process can stop after saving the config but before WorkManager persists the request.
+            if (remoteUsageConfig(context).baseFile.isFile) schedule(context, ExistingPeriodicWorkPolicy.KEEP)
+        }
+
+        private fun schedule(context: Context, policy: ExistingPeriodicWorkPolicy) {
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                WORK, policy,
                 PeriodicWorkRequestBuilder<RemoteUsageWorker>(15, TimeUnit.MINUTES)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build(),
             )
-            Unit
         }
 
         internal fun disable(context: Context) = synchronized(remoteUsageLock) {

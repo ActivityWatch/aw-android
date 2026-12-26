@@ -2,6 +2,7 @@ package net.activitywatch.android
 
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
+import net.activitywatch.android.sync.RemoteUsageWorker
 
 class AWApplication : Application() {
     override fun onCreate() {
@@ -16,5 +17,6 @@ class AWApplication : Application() {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         // Before any component can construct a RustInterface; see DatastoreStartup.
         DatastoreStartup.start(this)
+        RemoteUsageWorker.restoreIfEnabled(this)
     }
 }

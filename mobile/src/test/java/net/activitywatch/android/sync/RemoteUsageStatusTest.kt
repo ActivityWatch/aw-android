@@ -1,7 +1,9 @@
 package net.activitywatch.android.sync
 
 import android.app.Application
+import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import net.activitywatch.android.AWApplication
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,6 +14,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class RemoteUsageStatusTest {
+    @Test
+    @Config(application = AWApplication::class)
+    fun startupRestoresMissingWorkWithoutReplacingAnExistingUpload() {
+        val app = RuntimeEnvironment.getApplication() as AWApplication
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        try {
+            val manager = WorkManager.getInstance(app)
+            fun active() = manager.getWorkInfosByTag(RemoteUsageWorker::class.java.name)
+                .get().filterNot { it.state.isFinished }
+
+            val config = remoteUsageConfig(app).baseFile
+            val progress = remoteUsageProgress(app).baseFile
+            val saved = """{"url":"https://example.org","session":"first","start":1,"key":"fixture"}"""
+            val pending = """{"session":"first","start":123,"batch":"pending"}"""
+            config.writeText(saved)
+            progress.writeText(pending)
+            assertTrue(active().isEmpty())
+
+            app.onCreate()
+            assertEquals(1, active().size)
+            val id = active().single().id
+            RemoteUsageWorker.restoreIfEnabled(app)
+            assertEquals(id, active().single().id)
+            assertEquals(saved, config.readText())
+            assertEquals(pending, progress.readText())
+
+            RemoteUsageWorker.disable(app)
+            RemoteUsageWorker.restoreIfEnabled(app)
+            assertTrue(active().isEmpty())
+        } finally {
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
     @Test fun equivalentEndpointKeepsThePendingBatchWhenRotatingKeys() {
         val context = RuntimeEnvironment.getApplication()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
