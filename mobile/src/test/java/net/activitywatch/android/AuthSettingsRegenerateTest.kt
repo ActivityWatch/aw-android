@@ -74,6 +74,21 @@ class AuthSettingsRegenerateTest {
     }
 
     @Test
+    fun ensureDashboardApiKeyReturnsExistingConfigKeyEvenIfPrefIsOutOfSync() {
+        val context = RuntimeEnvironment.getApplication()
+        val key = ConfigManager(context).generateAndSetApiKey()!!
+        // Simulate a crash between writing config.toml and persisting dashboardAuthEnabled = true.
+        AWPreferences(context).setDashboardAuthEnabled(false)
+
+        // aw-server enforces the key in config.toml, so the dashboard must still send it.
+        assertEquals(key, ensureDashboardApiKey(context))
+
+        // Once the key is actually cleared, disabled auth stays disabled without regenerating.
+        assertTrue(ConfigManager(context).clearApiKey())
+        assertEquals("", ensureDashboardApiKey(context))
+    }
+
+    @Test
     @Config(
         shadows = [BlockingConfigManager::class],
         instrumentedPackages = ["net.activitywatch.android.ConfigManager"],

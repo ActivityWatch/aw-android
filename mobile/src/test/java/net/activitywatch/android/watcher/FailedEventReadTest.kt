@@ -148,10 +148,10 @@ class FailedEventReadTest {
         fun __constructor__(context: Context?) {}
 
         @Implementation
-        fun createBucketsHelper(buckets: Map<String, String>, client: String) {}
+        fun createBucketsHelper(buckets: Map<String, String>, client: String): Boolean = true
 
         @Implementation
-        fun createBucketHelper(bucketId: String, type: String, client: String) {}
+        fun createBucketHelper(bucketId: String, type: String, client: String): Boolean = true
 
         @Implementation
         fun getEventsJSON(bucketId: String, limit: Int): JSONArray {

@@ -30,7 +30,15 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Log.i(TAG, "Scheduler synced since the alarm; skipping fallback sync")
             return Result.success()
         }
-        val syncInterface = SyncInterface(applicationContext)
+        val syncInterface = try {
+            SyncInterface(applicationContext)
+        } catch (e: UnsatisfiedLinkError) {
+            Log.e(TAG, "aw-sync native library unavailable; skipping sync", e)
+            return Result.failure()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize sync", e)
+            return Result.failure()
+        }
         return suspendCancellableCoroutine { continuation ->
             // When WorkManager stops or cancels this worker, propagate the cancellation to the
             // SyncInterface executor so the SAF mirror thread is also interrupted promptly.

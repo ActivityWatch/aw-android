@@ -1,6 +1,22 @@
 package net.activitywatch.android
 
+import android.database.Cursor
+import android.provider.DocumentsContract
+
 internal object SafMirrorCleanup {
+    /**
+     * The number of children in a SAF directory listing, or null when [cursor] is not a
+     * complete listing: a provider still loading ([DocumentsContract.EXTRA_LOADING]) or
+     * reporting an error ([DocumentsContract.EXTRA_ERROR]) can return zero rows for a
+     * directory that has children, and that count must never authorise a delete.
+     */
+    fun completeChildCount(cursor: Cursor): Int? {
+        val extras = cursor.extras
+        if (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) return null
+        if (extras.getString(DocumentsContract.EXTRA_ERROR) != null) return null
+        return cursor.count
+    }
+
     private val DATABASE_FILE = Regex(".+\\.db(?:-(?:wal|shm|journal))?")
 
     fun staleDatabaseFiles(
