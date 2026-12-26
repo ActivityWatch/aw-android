@@ -68,6 +68,31 @@ class LiveWatcherPauseTest {
     }
 
     @Test
+    fun webPauseDropsOpenVisitWhenStoredFlagAlreadyTrue() {
+        // An interrupted transition leaves the flag true while the interval file is closed.
+        // The next pause then writes true over true: only the generation key changes.
+        val context = RuntimeEnvironment.getApplication()
+        val store = PauseIntervalStore(context)
+        val startedAt = System.currentTimeMillis()
+        assertTrue(store.recordPause(startedAt))
+        assertTrue(store.recordResume(startedAt + 1_000L))
+        context.getSharedPreferences(AWPreferences.PREFERENCES_NAME, 0)
+            .edit().putBoolean(AWPreferences.LIVE_COLLECTION_PAUSED, true).commit()
+        val service = Robolectric.buildService(WebWatcher::class.java).get()
+        val listener = field(service, "pauseListener").get(service) as SharedPreferences.OnSharedPreferenceChangeListener
+        val tracker = field(service, "sessionTracker").get(service) as BrowserSessionTracker
+        prefs.registerListener(listener)
+        try {
+            tracker.handleUrl("before.example", "org.mozilla.firefox")
+            pause()
+            assertNull("The pre-pause visit must not survive into the private interval", tracker.currentBrowser)
+        } finally {
+            prefs.unregisterListener(listener)
+            resume()
+        }
+    }
+
+    @Test
     fun webRejectsAccessibilityPayloadQueuedDuringPauseAfterResume() {
         val service = Robolectric.buildService(WebWatcher::class.java).get()
         val tracker = field(service, "sessionTracker").get(service) as BrowserSessionTracker

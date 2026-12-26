@@ -95,7 +95,9 @@ class MediaWatcher : NotificationListenerService() {
     }
 
     private val pauseListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == net.activitywatch.android.AWPreferences.LIVE_COLLECTION_PAUSED) {
+        if (key == net.activitywatch.android.AWPreferences.LIVE_COLLECTION_PAUSED ||
+            key == net.activitywatch.android.AWPreferences.LIVE_COLLECTION_GENERATION
+        ) {
             handler?.post { canCollect() }
         }
     }

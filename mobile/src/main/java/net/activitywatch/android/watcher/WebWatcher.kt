@@ -86,7 +86,11 @@ class WebWatcher : AccessibilityService() {
     private val sessionTracker = BrowserSessionTracker()
     private val collectionPrefs by lazy { AWPreferences(this) }
     private val pauseListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == AWPreferences.LIVE_COLLECTION_PAUSED) resetLiveCollection()
+        // The generation key too: after an interrupted write the stored flag can already equal
+        // the new value, and SharedPreferences then sends no change for the flag itself.
+        if (key == AWPreferences.LIVE_COLLECTION_PAUSED || key == AWPreferences.LIVE_COLLECTION_GENERATION) {
+            resetLiveCollection()
+        }
     }
 
     // Discard the unfinished visit rather than risk extending it across a private interval.

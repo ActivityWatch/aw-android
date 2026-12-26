@@ -19,6 +19,8 @@ class AWPreferences(context: Context) {
         private var accessibilityBoundaryUptime = Long.MIN_VALUE
         const val PREFERENCES_NAME = "AWPreferences"
         const val LIVE_COLLECTION_PAUSED = "liveCollectionPaused"
+        // Changes on every transition, including a pause that writes true over a stale true.
+        const val LIVE_COLLECTION_GENERATION = "liveCollectionGeneration"
         const val LAST_SYNC_STATUS_CHANGED_ACTION =
             "net.activitywatch.android.LAST_SYNC_STATUS_CHANGED"
     }
@@ -55,7 +57,7 @@ class AWPreferences(context: Context) {
         accessibilityBoundaryUptime = SystemClock.uptimeMillis()
         sharedPreferences.edit()
             .putBoolean(LIVE_COLLECTION_PAUSED, paused)
-            .putLong("liveCollectionGeneration", liveCollectionGeneration() + 1L)
+            .putLong(LIVE_COLLECTION_GENERATION, liveCollectionGeneration() + 1L)
             .apply()
         true
     }
@@ -65,7 +67,7 @@ class AWPreferences(context: Context) {
     }
 
     fun liveCollectionGeneration(): Long = synchronized(collectionTransitionLock) {
-        sharedPreferences.getLong("liveCollectionGeneration", 0L)
+        sharedPreferences.getLong(LIVE_COLLECTION_GENERATION, 0L)
     }
 
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
