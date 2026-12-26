@@ -1,8 +1,10 @@
 package net.activitywatch.android.watcher
 
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
+import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -41,6 +43,40 @@ class WebWatcherChromeDialogTest {
     private fun startChromeVisit() {
         tracker().handleUrl("example.org", chrome)
         field("lastWindowId").set(service, browserWindow)
+        showWindow(browserWindow, fullScreen)
+        rememberPageWindow(browserWindow)
+    }
+
+    private fun rememberPageWindow(id: Int) {
+        WebWatcher::class.java.getDeclaredMethod("rememberPageWindow", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(service, id)
+    }
+
+    // Bounds measured with Chrome 113 on Android 14. While the menu is open Android lists
+    // neither the page nor anything else of Chrome's, so each case has one window.
+    private val fullScreen = Rect(0, 0, 1080, 2400)
+    private val menu = Rect(373, 128, 1080, 2178)
+
+    private fun window(id: Int, bounds: Rect, active: Boolean = true): AccessibilityWindowInfo {
+        val window = AccessibilityWindowInfo.obtain()
+        shadowOf(window).apply {
+            setId(id)
+            setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+            setActive(active)
+            setBoundsInScreen(bounds)
+        }
+        return window
+    }
+
+    private fun showWindow(id: Int, bounds: Rect) {
+        shadowOf(service).setWindows(listOf(window(id, bounds)))
+    }
+
+    private fun windowsChanged() {
+        shadowOf(service).setRootInActiveWindow(
+            AccessibilityNodeInfo.obtain().apply { packageName = chrome }
+        )
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
     }
 
     @Test
@@ -72,5 +108,109 @@ class WebWatcherChromeDialogTest {
         service.onAccessibilityEvent(event(otherApp, dialogWindow))
 
         assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome menu keeps the visit although the page window is not listed`() {
+        startChromeVisit()
+        showWindow(dialogWindow, menu)
+
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome settings screen ends the visit`() {
+        startChromeVisit()
+        showWindow(dialogWindow, fullScreen)
+
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome settings screen ends the visit when the window list updates after its event`() {
+        startChromeVisit()
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(dialogWindow, fullScreen)
+        windowsChanged()
+
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `page event after a closed menu keeps the visit`() {
+        startChromeVisit()
+        showWindow(dialogWindow, menu)
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        showWindow(browserWindow, fullScreen)
+
+        service.onAccessibilityEvent(event(chrome, browserWindow))
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a url without a window id is not compared with the previous page's window`() {
+        startChromeVisit()
+        // The probe retry reads a second browser's URL without a window id.
+        tracker().handleUrl("example.com", firefox)
+        rememberPageWindow(-1)
+        showWindow(dialogWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(firefox, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a popup's url event does not become the page window`() {
+        tracker().handleUrl("example.org", chrome)
+        // A non-focusable popup of Chrome reports the URL while the page stays active.
+        shadowOf(service).setWindows(
+            listOf(window(dialogWindow, menu, active = false), window(browserWindow, fullScreen))
+        )
+        rememberPageWindow(dialogWindow)
+        rememberPageWindow(browserWindow)
+        rememberPageWindow(dialogWindow)
+        // The popup closes; the page is the only window and it is still active.
+        showWindow(browserWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a url event from a window the list does not show yet does not become the page window`() {
+        tracker().handleUrl("example.org", chrome)
+        shadowOf(service).setWindows(emptyList())
+        rememberPageWindow(dialogWindow)
+        // The popup is listed afterwards, next to the page that stayed active.
+        shadowOf(service).setWindows(
+            listOf(window(dialogWindow, menu, active = false), window(browserWindow, fullScreen))
+        )
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `a new page the list does not show yet is not compared with the previous page's window`() {
+        startChromeVisit()
+        shadowOf(service).setWindows(emptyList())
+        tracker().handleUrl("example.com", chrome)
+        rememberPageWindow(dialogWindow)
+        showWindow(dialogWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
     }
 }
