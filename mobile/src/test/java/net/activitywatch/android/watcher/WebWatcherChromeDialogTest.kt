@@ -1,8 +1,10 @@
 package net.activitywatch.android.watcher
 
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
+import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -41,6 +43,32 @@ class WebWatcherChromeDialogTest {
     private fun startChromeVisit() {
         tracker().handleUrl("example.org", chrome)
         field("lastWindowId").set(service, browserWindow)
+        showWindow(browserWindow, fullScreen)
+        WebWatcher::class.java.getDeclaredMethod("rememberPageWindow", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(service, browserWindow)
+    }
+
+    // Bounds measured with Chrome 113 on Android 14. While the menu is open Android lists
+    // neither the page nor anything else of Chrome's, so each case has one window.
+    private val fullScreen = Rect(0, 0, 1080, 2400)
+    private val menu = Rect(373, 128, 1080, 2178)
+
+    private fun showWindow(id: Int, bounds: Rect) {
+        val window = AccessibilityWindowInfo.obtain()
+        shadowOf(window).apply {
+            setId(id)
+            setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+            setActive(true)
+            setBoundsInScreen(bounds)
+        }
+        shadowOf(service).setWindows(listOf(window))
+    }
+
+    private fun windowsChanged() {
+        shadowOf(service).setRootInActiveWindow(
+            AccessibilityNodeInfo.obtain().apply { packageName = chrome }
+        )
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
     }
 
     @Test
@@ -72,5 +100,50 @@ class WebWatcherChromeDialogTest {
         service.onAccessibilityEvent(event(otherApp, dialogWindow))
 
         assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome menu keeps the visit although the page window is not listed`() {
+        startChromeVisit()
+        showWindow(dialogWindow, menu)
+
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome settings screen ends the visit`() {
+        startChromeVisit()
+        showWindow(dialogWindow, fullScreen)
+
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `chrome settings screen ends the visit when the window list updates after its event`() {
+        startChromeVisit()
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(dialogWindow, fullScreen)
+        windowsChanged()
+
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `page event after a closed menu keeps the visit`() {
+        startChromeVisit()
+        showWindow(dialogWindow, menu)
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+        showWindow(browserWindow, fullScreen)
+
+        service.onAccessibilityEvent(event(chrome, browserWindow))
+
+        assertEquals(chrome, tracker().currentBrowser)
     }
 }
