@@ -427,19 +427,22 @@ class WebWatcher : AccessibilityService() {
 
     private fun rememberPageWindow(windowId: Int) {
         if (windowId == pageWindowId) return
-        // The probe retry's synthetic event has no window (-1). Forget the previous page's
-        // window then: comparing against it would end the new visit.
-        if (windowId == -1) {
-            pageWindowId = null
-            pageBounds.setEmpty()
-            return
-        }
         // Extractors that read the URL from the active root can run on an event from a popup or
         // panel of the same package while the page stays active, or before the window list has
-        // caught up. Only a listed, active window is known to be the page. Skipping costs
-        // detection until the next URL event; taking the wrong window would end a live visit.
+        // caught up. Only a listed, active window is known to be the page. The probe retry's
+        // synthetic event has no window (-1) at all.
         val window = windows.find { it.id == windowId }
-        if (window == null || !window.isActive) return
+        if (windowId == -1 || window == null || !window.isActive) {
+            // Keep the remembered page only for a window that is listed but not the page (a
+            // popup) while the remembered page is still listed. Otherwise it belongs to an
+            // earlier visit, and comparing the new visit against it would end that visit.
+            // Losing detection until the next URL event is the cheaper mistake.
+            if (windowId == -1 || window == null || windows.none { it.id == pageWindowId }) {
+                pageWindowId = null
+                pageBounds.setEmpty()
+            }
+            return
+        }
         pageWindowId = windowId
         pageBounds.setEmpty()
         window.getBoundsInScreen(pageBounds)

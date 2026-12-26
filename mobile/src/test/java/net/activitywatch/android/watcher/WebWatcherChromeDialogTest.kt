@@ -200,4 +200,17 @@ class WebWatcherChromeDialogTest {
 
         assertEquals(chrome, tracker().currentBrowser)
     }
+
+    @Test
+    fun `a new page the list does not show yet is not compared with the previous page's window`() {
+        startChromeVisit()
+        shadowOf(service).setWindows(emptyList())
+        tracker().handleUrl("example.com", chrome)
+        rememberPageWindow(dialogWindow)
+        showWindow(dialogWindow, fullScreen)
+
+        windowsChanged()
+
+        assertEquals(chrome, tracker().currentBrowser)
+    }
 }
