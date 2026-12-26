@@ -143,6 +143,47 @@ class NotifyWorkerTest {
     }
 
     @Test
+    fun notifyOptInMigration_missingSettingWritesCanonicalAlertsForWebUi() {
+        // aw-webui's parseAwNotifyConfig requires config.alerts to be an array of canonical
+        // alert objects ({category: string, label: string|null, thresholds_minutes: int[], positive: boolean}).
+        for (isUpgrade in listOf(true, false)) {
+            val migrated = JSONObject(notifyOptInMigrationValue("null", isUpgrade)!!)
+            val alerts = migrated.optJSONArray("alerts")
+            assertTrue("migrated config must include an alerts array (isUpgrade=$isUpgrade)", alerts != null && alerts.length() > 0)
+            for (i in 0 until alerts!!.length()) {
+                val alert = alerts.getJSONObject(i)
+                assertTrue(alert.opt("category") is String && alert.getString("category").isNotEmpty())
+                assertTrue(alert.isNull("label") || alert.opt("label") is String)
+                val thresholds = alert.optJSONArray("thresholds_minutes")
+                assertTrue(thresholds != null && thresholds.length() > 0)
+                for (j in 0 until thresholds!!.length()) {
+                    assertTrue(thresholds.getInt(j) > 0)
+                }
+                assertTrue(alert.opt("positive") is Boolean)
+            }
+        }
+    }
+
+    /**
+     * The migration stores the alerts, and stored alerts replace the built-in ones. So the
+     * stored list has to hold every alert that fired before, for an upgraded install and
+     * for a fresh install once the user turns notifications on.
+     */
+    @Test
+    fun notifyOptInMigration_storedAlertsKeepEveryBuiltInAlert() {
+        val builtIn = alertsFromSetting("")
+        assertTrue(builtIn.map { it.category }.containsAll(listOf("Media > Social Media", "Twitter", "YouTube")))
+
+        val upgraded = notifyOptInMigrationValue("null", isUpgrade = true)!!
+        assertEquals(builtIn, alertsFromSetting(upgraded))
+
+        val fresh = notifyOptInMigrationValue("null", isUpgrade = false)!!
+        assertEquals(emptyList<CategoryAlert>(), alertsFromSetting(fresh))
+        val turnedOn = JSONObject(fresh).put("enabled", true).toString()
+        assertEquals(builtIn, alertsFromSetting(turnedOn))
+    }
+
+    @Test
     fun notifyOptInMigration_restoredBackupKeepsAlertsOnDespiteFreshInstallTimes() {
         // A pre-opt-in backup restored onto a new phone: install times look fresh,
         // but the datastore was already there (ActivityWatch/aw-android#405).

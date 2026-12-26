@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -19,6 +20,11 @@ import net.activitywatch.android.watcher.utils.MAX_CONDITION_WAIT_TIME_MILLIS
 import net.activitywatch.android.watcher.utils.PAGE_MAX_WAIT_TIME_MILLIS
 import net.activitywatch.android.watcher.utils.PAGE_VISIT_TIME_MILLIS
 import net.activitywatch.android.watcher.utils.createCustomTabsWrapper
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
 import org.awaitility.Awaitility.await
 import org.hamcrest.TypeSafeMatcher
 import org.junit.Assume
@@ -28,6 +34,7 @@ import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.InetAddress
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit.MILLISECONDS
@@ -45,16 +52,26 @@ class WebWatcherTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val applicationContext = ApplicationProvider.getApplicationContext<Context>()
 
-    private val testWebPages = listOf(
-        WebPage("https://example.com", "Example Domain"),
-        WebPage("https://example.org", "Example Domain"),
-        WebPage("https://example.net", "Example Domain"),
-        WebPage("https://w3.org", "W3C"),
-    )
+    private val servers = mutableListOf<MockWebServer>()
 
-    // Visited after typing into the focused address bar. The watcher writes events on one
-    // thread in order, so once this visit is stored, any event for the typed text is too.
-    private val afterFocusPage = WebPage("https://iana.org", "Internet Assigned Numbers Authority")
+    // Custom tabs expose the origin, not the path. Separate ephemeral loopback ports
+    // distinguish visits without public DNS, redirects or third-party title changes.
+    private fun page(title: String): WebPage {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse()
+                .setHeader("Content-Type", "text/html")
+                .setBody("<!doctype html><title>$title</title><p>$title</p>")
+        }
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        servers.add(server)
+        return WebPage("http://127.0.0.1:${server.port}", title)
+    }
+
+    @After
+    fun closePages() {
+        servers.forEach { it.shutdown() }
+    }
 
     @Test
     fun registerWebActivities() {
@@ -67,11 +84,13 @@ class WebWatcherTest {
         val browsers = getAvailableBrowsers()
         Assume.assumeTrue("No known browser packages installed on this device", browsers.isNotEmpty())
 
+        val testWebPages = (1..4).map { page("Visit $it") }
         browsers.forEach { browser ->
+            val start = Instant.now()
             openUris(uris = testWebPages.map { it.url }, browser = browser)
             openHome() // to commit last event
 
-            val matchers = testWebPages.map { it.toMatcher(browser) }
+            val matchers = testWebPages.map { it.toMatcher(browser, start) }
 
             await("expected events for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
                 val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
@@ -95,13 +114,15 @@ class WebWatcherTest {
         }
         Assume.assumeTrue("No browser with focused-bar filtering installed", browsers.isNotEmpty())
 
+        val baseline = page("Before focus")
+        val afterFocusPage = page("After focus")
         browsers.forEach { browser ->
             // Prove async datastore initialization completed before testing the absence of an event.
             val baselineStart = Instant.now()
-            openUris(uris = listOf(testWebPages.first().url), browser = browser)
+            openUris(uris = listOf(baseline.url), browser = browser)
             openHome()
             val baselineMatcher = WebWatcherEventMatcher(
-                expectedUrl = testWebPages.first().url.removePrefix("https://"),
+                expectedUrl = baseline.url.removePrefix("http://"),
                 expectedTitle = null,
                 expectedBrowser = browser,
                 notBefore = baselineStart,
@@ -109,13 +130,13 @@ class WebWatcherTest {
             await("baseline visit for: $browser").atMost(MAX_CONDITION_WAIT_TIME_MILLIS, MILLISECONDS).until {
                 ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects().any { baselineMatcher.matches(it) }
             }
-            val focusedText = typeInFocusedUrlBar(browser)
+            val focusedText = typeInFocusedUrlBar(browser, baseline.url)
             // A fresh later visit proves the writer drained, not an event from an earlier run.
             val afterFocusStart = Instant.now()
             openUris(uris = listOf(afterFocusPage.url), browser = browser)
             openHome()
             val matcher = WebWatcherEventMatcher(
-                expectedUrl = afterFocusPage.url.removePrefix("https://"),
+                expectedUrl = afterFocusPage.url.removePrefix("http://"),
                 expectedTitle = null,
                 expectedBrowser = browser,
                 notBefore = afterFocusStart,
@@ -125,13 +146,13 @@ class WebWatcherTest {
             }
             val events = ri.getEventsJSON(BUCKET_NAME, 100).asListOfJsonObjects()
             assertFalse("Focused text recorded for $browser", events.any {
-                it.getJSONObject("data").optString("url") == focusedText
+                it.getJSONObject("data").optString("url").contains(focusedText)
             })
         }
     }
 
-    private fun typeInFocusedUrlBar(browser: String): String {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(testWebPages.first().url))
+    private fun typeInFocusedUrlBar(browser: String, url: String): String {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .setPackage(browser).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
 
@@ -144,7 +165,9 @@ class WebWatcherTest {
             val bar = device.wait(Until.findObject(By.res("$browser:id/url_bar").focused(true)), 5_000)
             val text = "focus-${System.currentTimeMillis()}.invalid"
             checkNotNull(bar).text = text
-            device.waitForIdle()
+            check(device.wait(Until.hasObject(By.res("$browser:id/url_bar").focused(true).text(text)), 5_000)) {
+                "Text did not reach the focused address bar of $browser"
+            }
             // Give the accessibility service time to consume the text-change event before navigating.
             android.os.SystemClock.sleep(PAGE_VISIT_TIME_MILLIS)
             text
@@ -159,17 +182,22 @@ class WebWatcherTest {
     }
 
     private fun executeShellCmd(cmd: String) {
-        InstrumentationRegistry.getInstrumentation()
+        val result = InstrumentationRegistry.getInstrumentation()
             .getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-            .executeShellCommand(cmd).close()
+            .executeShellCommand(cmd)
+        ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes() }
     }
 
     private fun getAvailableBrowsers() : List<String> {
         val activityIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://"))
-        return context.packageManager
+        val available = context.packageManager
             .queryIntentActivities(activityIntent, PackageManager.MATCH_ALL)
             .map { it.activityInfo.packageName.toString() }
             .filter { it in WebWatcher.KNOWN_BROWSER_PACKAGES }
+            .distinct()
+        val required = InstrumentationRegistry.getArguments().getString("requiredBrowser") ?: return available
+        check(required in available) { "Required browser $required unavailable. Found $available" }
+        return listOf(required)
     }
 
     private fun openUris(uris: List<String>, browser: String) {
@@ -197,7 +225,7 @@ private fun JSONArray.asListOfJsonObjects() = this.let {
 
 data class WebPage(val url: String, val title: String) {
     fun toMatcher(expectedBrowser: String, notBefore: Instant? = null): WebWatcherEventMatcher = WebWatcherEventMatcher(
-        expectedUrl = url.removePrefix("https://"),
+        expectedUrl = url.removePrefix("http://"),
         expectedTitle = title.takeIf { shouldMatchTitle(expectedBrowser) },
         expectedBrowser = expectedBrowser,
         notBefore = notBefore,
@@ -231,7 +259,7 @@ class WebWatcherEventMatcher(
 
         return timestamp.isNotBlank()
                 && duration >= 0
-                && url?.startsWith(expectedUrl) ?: false
+                && url?.removePrefix("http://")?.trimEnd('/') == expectedUrl
                 && expectedTitle?.let { it == title } ?: true
                 && browser == expectedBrowser
                 && notBefore?.let { startsAtOrAfter(timestamp, it) } ?: true

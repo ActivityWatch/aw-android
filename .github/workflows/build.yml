@@ -395,7 +395,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ~/.m2/repository/org/robolectric
-        key: robolectric-${{ hashFiles('mobile/build.gradle', 'mobile/src/test/**') }}
+        key: robolectric-${{ hashFiles('mobile/build.gradle') }}
         restore-keys: robolectric-
 
     # Test
@@ -425,16 +425,20 @@ jobs:
 
 
   test-e2e:
-    name: Test E2E
+    name: Test E2E (${{ matrix.api-level }})
     needs: [build-rust]
     # Ubicloud's runner has no /dev/kvm; use a host with nested virtualization.
     runs-on: ubuntu-24.04
-    env:
-      MATRIX_E_SDK: ${{ matrix.api-level }}
     strategy:
       fail-fast: false
       matrix:
-        api-level: [29]
+        include:
+          - api-level: 29
+            target: default
+            suite: test-e2e-aosp
+          - api-level: 36
+            target: google_apis
+            suite: test-e2e-browser
     steps:
 
     - uses: actions/checkout@v4
@@ -516,12 +520,12 @@ jobs:
       id: test
       with:
         api-level: ${{ matrix.api-level }}
-        target: default
+        target: ${{ matrix.target }}
         arch: x86_64
         emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save -memory 2048
         disable-animations: true
         script: >-
-          bash -o pipefail -c 'set +e; make test-e2e; test_status=$?;
+          bash -o pipefail -c 'set +e; make ${{ matrix.suite }}; test_status=$?;
           if [ -f mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk ]; then
           adb install -r mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk || true;
           adb shell monkey -p net.activitywatch.android.debug -c android.intent.category.LAUNCHER 1 || true;
@@ -536,7 +540,7 @@ jobs:
       uses: actions/upload-artifact@v4
       if: ${{ always() }}
       with:
-        name: emulator-screenshot
+        name: emulator-screenshot-${{ matrix.api-level }}
         path: screenshot.png
         if-no-files-found: ignore
 
@@ -544,9 +548,16 @@ jobs:
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
-        name: logcat
+        name: logcat-${{ matrix.api-level }}
         path: mobile/build/logcat.log
         if-no-files-found: ignore
+
+    - name: Upload browser test results
+      if: always() && matrix.suite == 'test-e2e-browser'
+      uses: actions/upload-artifact@v4
+      with:
+        name: browser-test-results
+        path: mobile/build/outputs/androidTest-results/connected/**/TEST-*.xml
 
     #- name: Publish Test Report
     #  # # uses: mikepenz/action-junit-report@v3

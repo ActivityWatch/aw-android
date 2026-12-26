@@ -81,6 +81,8 @@ class WebWatcher : AccessibilityService() {
 
     @Volatile private var ri : RustInterface? = null
     private var lastWindowId: Int? = null
+    // Overlay window (keyboard, popup) already found not to take focus from the browser.
+    private var toleratedOverlayWindowId: Int? = null
     private val sessionTracker = BrowserSessionTracker()
     private val titleGate = TitleLookupGate()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -120,8 +122,13 @@ class WebWatcher : AccessibilityService() {
         // Compose toolbar (current)
         extractFirefoxUrl(event)
             // View-based toolbar (older Firefox versions)
-            ?: extractTextByViewId(event, "$packageName:id/url_bar_title")
-            ?: extractTextByViewId(event, "$packageName:id/mozac_browser_toolbar_url_view")
+            ?: extractLegacyGeckoUrl(packageName) { event.source }
+            // A page event's subtree can miss the older toolbar, which sits beside the page.
+            ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
+
+    private fun extractLegacyGeckoUrl(packageName: String, source: () -> AccessibilityNodeInfo?): String? =
+        extractTextByViewId(source(), "$packageName:id/url_bar_title")
+            ?: extractTextByViewId(source(), "$packageName:id/mozac_browser_toolbar_url_view")
 
     // Installed apps that can open https links, other than the built-in browsers. Looked
     // up via PackageManager instead of scanning each app's accessibility tree, so events
@@ -135,8 +142,28 @@ class WebWatcher : AccessibilityService() {
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            }
             detectionExecutor.execute { refreshDetectedBrowsers() }
+        }
+    }
+
+    // End any open visit when the screen turns off, even if no keyguard window
+    // appears (delayed lock / Smart Lock, aw-android#487).
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_SCREEN_OFF) return
+            Log.i(TAG, "Screen turned off; ending active browser session")
+            titleFollowUp?.let {
+                mainHandler.removeCallbacks(it.runnable)
+                titleFollowUp = null
+            }
+            probeFollowUp?.let {
+                mainHandler.removeCallbacks(it.runnable)
+                probeFollowUp = null
+            }
+            handleUrl(null, newBrowser = null)
         }
     }
 
@@ -147,9 +174,7 @@ class WebWatcher : AccessibilityService() {
         "app.vanadium.browser" -> extractChromiumUrl(packageName, event)
         // Page events omit Brave's toolbar; the focused address bar may show a search hint.
         "com.brave.browser" -> extractTextByViewId(rootInActiveWindow, "com.brave.browser:id/url_bar", ignoreFocused = true)
-        "org.mozilla.firefox",
-        "org.ironfoxoss.ironfox",
-        "org.mozilla.fennec_fdroid" -> extractGeckoUrl(packageName, event)
+        in GECKO_BROWSER_PACKAGES -> extractGeckoUrl(packageName, event)
         "com.sec.android.app.sbrowser" ->
             extractTextByViewId(event, "com.sec.android.app.sbrowser:id/location_bar_edit_text")
                 ?: extractTextByViewId(event, "com.sec.android.app.sbrowser:id/custom_tab_toolbar_url_bar_text")
@@ -163,8 +188,7 @@ class WebWatcher : AccessibilityService() {
             when (it) {
                 UrlBarStyle.CHROMIUM -> extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar", ignoreFocused = true)
                 UrlBarStyle.GECKO -> extractFirefoxUrl(event)
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/url_bar_title")
-                    ?: extractTextByViewId(rootInActiveWindow, "$packageName:id/mozac_browser_toolbar_url_view")
+                    ?: extractLegacyGeckoUrl(packageName) { rootInActiveWindow }
             }
         }
         else -> null
@@ -209,6 +233,12 @@ class WebWatcher : AccessibilityService() {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // createBucketHelper() blocks on the datastore worker. Doing that on the
         // accessibility service's main thread produced "Executing service
         // WebWatcher" ANRs whenever the worker was busy (aw-android#261), so
@@ -242,21 +272,48 @@ class WebWatcher : AccessibilityService() {
         // WebView walk below.
         val isKnownBrowser = isTrackedBrowser(packageName)
 
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // TYPE_WINDOWS_CHANGED always carries UNDEFINED_WINDOW_ID (-1), not a window id.
+            // Recording -1 in lastWindowId would make a subsequent lockscreen windows-changed
+            // event appear unchanged (com.android.systemui's own events are ignored).
+            if (sessionTracker.currentBrowser != null && !browserIsActiveWindow()) {
+                Log.i(TAG, "Active window left tracked browser on windows change; ending session")
+                lastWindowId = null
+                handleUrl(null, newBrowser = null)
+            }
+            return
+        }
+
         val windowChanged = windowChanged(event.windowId)
-        lastWindowId = event.windowId
 
         if (!isKnownBrowser) {
             packageName?.let { scheduleProbeLookup(it) }
-            // for some browsers like Firefox event.packageName can be null (no extractor matched)
-            // but we are still on the same window
-            if (windowChanged && !browserIsActiveWindow()) {
-                Log.i(TAG, "Window changed away from a tracked browser (new package: $packageName); ending session")
-                handleUrl(null, newBrowser = null)
+            // For some browsers like Firefox event.packageName can be null. An event
+            // on the browser's window still invalidates the previous overlay decision.
+            if (!windowChanged) {
+                toleratedOverlayWindowId = null
+            } else if (event.windowId != toleratedOverlayWindowId) {
+                if (browserIsActiveWindow()) {
+                    // A keyboard or overlay event while the browser keeps focus. Keep
+                    // lastWindowId on the browser's window: otherwise the browser's next
+                    // event counts as a window change, and a Chromium page event (no URL
+                    // bar under its source) ends the visit (aw-android#434). Remember the
+                    // overlay so its further events skip the active-window lookup.
+                    toleratedOverlayWindowId = event.windowId
+                } else {
+                    // No package name at INFO: it records which app the user opened after browsing.
+                    Log.i(TAG, "Window changed away from a tracked browser; ending session")
+                    lastWindowId = event.windowId
+                    toleratedOverlayWindowId = null
+                    handleUrl(null, newBrowser = null)
+                }
             }
 
             return
         }
 
+        lastWindowId = event.windowId
+        toleratedOverlayWindowId = null
         processBrowserEvent(packageName!!, event, windowChanged)
     }
 
@@ -265,17 +322,32 @@ class WebWatcher : AccessibilityService() {
             val newUrl = extractUrl(browser, event)
             if (newUrl == null) {
                 maybeDumpTree(browser)
-                if (windowChanged) handleUrl(null, newBrowser = null)
+                if (windowChanged) {
+                    if (sessionTracker.currentBrowser == browser) {
+                        // Chrome-owned dialogs/popups (permission, save-password,
+                        // notification prompt) fire a window change with no url_bar.
+                        // Ending the visit here cuts an active page after ~0.4s
+                        // (aw-android#495). Keep it; leaving the browser still ends
+                        // the visit in onAccessibilityEvent.
+                        Log.i(TAG, "Browser-owned window change with no URL bar; keeping current visit")
+                    } else {
+                        handleUrl(null, newBrowser = null)
+                    }
+                }
             } else {
                 handleUrl(newUrl, newBrowser = browser)
             }
 
             // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
-            // find the title beneath event.source. Read only this browser's active root.
-            val titleRoot = if (browser in GECKO_BROWSER_PACKAGES) rootInActiveWindow else event.source
+            // find the title beneath event.source. Runtime-detected browsers (including
+            // Gecko forks) and sourceless probe-retry events also need the active root.
+            val preferActiveRoot = browser in GECKO_BROWSER_PACKAGES || browser in detectedBrowsers
+            val eventSource = if (preferActiveRoot) null else event.source
+            val usingActiveRoot = eventSource == null
+            val titleRoot = eventSource ?: rootInActiveWindow
             titleRoot?.let { source ->
                 try {
-                    if (browser in GECKO_BROWSER_PACKAGES && source.packageName?.toString() != browser) return@let
+                    if (usingActiveRoot && source.packageName?.toString() != browser) return@let
                     when (val delay = titleGate.delayBeforeLookup(browser, sessionTracker.hasTitle)) {
                         null -> {}
                         0L -> lookUpTitle(source)
@@ -411,7 +483,10 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun handleUrl(newUrl : String?, newBrowser: String?) {
-        newUrl?.let { Log.i(TAG, "Url: $it, browser: $newBrowser") }
+        // Browsing history is private: log it only when enabled, as for maybeDumpTree.
+        if (newUrl != null && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Url: $newUrl, browser: $newBrowser")
+        }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
         scheduleCheckpoint()
     }
@@ -425,8 +500,8 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
-        if (sessionTracker.handleWindowTitle(newWindowTitle)) {
-            Log.i(TAG, "Title: $newWindowTitle")
+        if (sessionTracker.handleWindowTitle(newWindowTitle) && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Title: $newWindowTitle")
         }
     }
 
@@ -438,7 +513,9 @@ class WebWatcher : AccessibilityService() {
             .put("audible", false) // TODO
             .put("incognito", false) // TODO
 
-        Log.i(TAG, "Registered event: $data")
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Registered event: $data")
+        }
         writer.execute {
             ri?.heartbeatHelper(bucket_id, session.start, session.durationSeconds, data, 1.0)
         }
@@ -454,6 +531,7 @@ class WebWatcher : AccessibilityService() {
         handleUrl(null, newBrowser = null)
         writer.shutdown()
         unregisterReceiver(packageChangeReceiver)
+        unregisterReceiver(screenOffReceiver)
         detectionExecutor.shutdown()
         super.onDestroy()
     }
@@ -464,20 +542,18 @@ class WebWatcher : AccessibilityService() {
         // How often an open visit is checked against BROWSER_SEGMENT_MAX_LENGTH.
         private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
-        internal val GECKO_BROWSER_PACKAGES = setOf(
-            "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
+        internal val GECKO_BROWSER_PACKAGES = FIREFOX_PACKAGES + setOf(
+            "org.ironfoxoss.ironfox",
+            "org.mozilla.fennec_fdroid",
         )
 
         internal val KNOWN_BROWSER_PACKAGES = setOf(
             "com.android.chrome",
             "com.brave.browser",
-            "org.mozilla.firefox",
             "com.sec.android.app.sbrowser",
             "com.opera.browser",
             "com.microsoft.emmx",
             "app.vanadium.browser",
-            "org.ironfoxoss.ironfox",
-            "org.mozilla.fennec_fdroid",
-        )
+        ) + GECKO_BROWSER_PACKAGES
     }
 }

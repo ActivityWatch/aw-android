@@ -1,0 +1,8 @@
+- fix(watcher): write long browser visits in segments while open (#436)
+- fix(widget): accept short hex category colors such as #CCC (#439)
+- fix(web-watcher): skip Chrome's focused url bar (#442)
+- fix(watcher): keep detected browsers' visits through keyboard events (#437)
+- fix(notify): keep the minutes of startOfDay (#427)
+- fix(watcher): read Firefox page titles from the active window root (#428)
+
+Full changelog: https://github.com/ActivityWatch/aw-android/releases/tag/v0.14.4b2

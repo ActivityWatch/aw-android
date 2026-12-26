@@ -1,0 +1,6 @@
+- fix(watcher): keep browsing and media history out of release logcat (#454)
+- fix(web-watcher): keep the browser's window after a tolerated keyboard event (#438)
+- fix(widget): show legacy default category colors in the current palette (#485)
+- fix(export): never save a queued export into an earlier export's file (#501)
+
+Full changelog: https://github.com/ActivityWatch/aw-android/releases/tag/v0.14.4b3

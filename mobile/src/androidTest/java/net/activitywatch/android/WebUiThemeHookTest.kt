@@ -86,19 +86,77 @@ class WebUiThemeHookTest {
         }
     }
 
+    @Test
+    fun liveLocalStorageSetItemReportsColorSchemeAndThemeSettingImmediately() {
+        withPage { view ->
+            try {
+                evaluate(view, "localStorage.removeItem('theme'); localStorage.removeItem('setItem');")
+                evaluate(view, ANDROID_THEME_HOOK_JS)
+                // Run setItem and capture bridge calls synchronously in the same JS turn so
+                // neither the 300ms nor the 1500ms fallback timer can mask a broken wrapper.
+                val snapshotJson = evaluate(
+                    view,
+                    """
+                    (function () {
+                      window.colorSchemes = [];
+                      window.themeSettings = [];
+                      localStorage.setItem('theme', 'dark');
+                      var afterDark = {
+                        schemes: window.colorSchemes.slice(),
+                        settings: window.themeSettings.slice(),
+                        storedTheme: localStorage.getItem('theme'),
+                        straySetItemKey: localStorage.getItem('setItem')
+                      };
+                      localStorage.setItem('theme', 'light');
+                      var afterLight = {
+                        schemes: window.colorSchemes.slice(),
+                        settings: window.themeSettings.slice(),
+                        storedTheme: localStorage.getItem('theme')
+                      };
+                      sessionStorage.setItem('theme', 'dark');
+                      return [
+                        afterDark.schemes.join(','),
+                        afterDark.settings.join(','),
+                        String(afterDark.storedTheme),
+                        String(afterDark.straySetItemKey),
+                        afterLight.schemes.join(','),
+                        afterLight.settings.join(','),
+                        String(afterLight.storedTheme),
+                        window.colorSchemes.join(','),
+                        window.themeSettings.join(',')
+                      ].join('|');
+                    })()
+                    """.trimIndent(),
+                )
+                assertEquals(
+                    "\"dark|dark|dark|null|dark,light|dark,light|light|dark,light|dark,light\"",
+                    snapshotJson,
+                )
+            } finally {
+                evaluate(view, "localStorage.removeItem('theme'); sessionStorage.removeItem('theme');")
+            }
+        }
+    }
+
     private fun withPage(baseUrl: String = "http://127.0.0.1/", test: (WebView) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         lateinit var view: WebView
         instrumentation.runOnMainSync {
             view = WebView(instrumentation.targetContext)
             view.settings.javaScriptEnabled = true
+            view.settings.domStorageEnabled = true
             view.loadDataWithBaseURL(baseUrl, """
                 <!doctype html><html><head>
                 <style>body { background: rgb(247, 250, 252); }</style></head>
                 <body><div id="app"><div id="wrapper">dashboard</div></div><script>
                 window.reports = 0;
-                window.Android = { reportColorScheme: function () {},
-                  reportThemeSettled: function () { window.reports++; } };
+                window.colorSchemes = [];
+                window.themeSettings = [];
+                window.Android = {
+                  reportColorScheme: function (scheme) { window.colorSchemes.push(scheme); },
+                  reportThemeSetting: function (setting) { window.themeSettings.push(setting); },
+                  reportThemeSettled: function () { window.reports++; }
+                };
                 </script></body></html>
             """.trimIndent(), "text/html", "UTF-8", null)
         }
