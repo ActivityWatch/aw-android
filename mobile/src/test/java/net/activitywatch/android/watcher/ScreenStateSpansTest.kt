@@ -15,6 +15,8 @@ class ScreenStateSpansTest {
     private val lockScreen = ScreenState(interactive = true, keyguardShown = true)
     private val offLocked = ScreenState(interactive = false, keyguardShown = true)
     private val offNotYetLocked = ScreenState(interactive = false, keyguardShown = false)
+    private val onNoKeyguard = ScreenState(interactive = true, keyguardShown = null)
+    private val offNoKeyguard = ScreenState(interactive = false, keyguardShown = null)
 
     private fun event(type: Int, at: Long, packageName: String = "android") =
         UsageEvent(type, at, packageName, "")
@@ -169,7 +171,7 @@ class ScreenStateSpansTest {
     }
 
     @Test
-    fun `nothing is emitted until both states are known`() {
+    fun `nothing is emitted until screen state is known`() {
         val result = spans(
             listOf(hidden(t), on(t + 5_000), off(t + 9_000)),
             stored = null,
@@ -180,6 +182,59 @@ class ScreenStateSpansTest {
             listOf(
                 ScreenStateSpan(t + 5_000, t + 9_000, unlocked),
                 ScreenStateSpan(t + 9_000, t + 10_000, offNotYetLocked),
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun `screen events emit spans when no keyguard events occur`() {
+        val result = spans(
+            listOf(on(t), off(t + 10_000), on(t + 20_000)),
+            stored = null,
+            now = t + 30_000,
+        )
+
+        assertEquals(
+            listOf(
+                ScreenStateSpan(t, t + 10_000, onNoKeyguard),
+                ScreenStateSpan(t + 10_000, t + 20_000, offNoKeyguard),
+                ScreenStateSpan(t + 20_000, t + 30_000, onNoKeyguard),
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun `unknown keyguard span resumes and transitions when a keyguard event arrives`() {
+        val result = spans(
+            listOf(off(t + 5_000), shown(t + 10_000)),
+            stored = storedSince(onNoKeyguard),
+            now = t + 15_000,
+        )
+
+        assertEquals(
+            listOf(
+                ScreenStateSpan(t, t + 5_000, onNoKeyguard),
+                ScreenStateSpan(t + 5_000, t + 10_000, offNoKeyguard),
+                ScreenStateSpan(t + 10_000, t + 15_000, offLocked),
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun `shutdown and restart with no lock screen leaves no span while powered off`() {
+        val result = spans(
+            listOf(on(t), shutdown(t + 10_000), on(boot), startup(boot)),
+            stored = null,
+            now = boot + 5_000,
+        )
+
+        assertEquals(
+            listOf(
+                ScreenStateSpan(t, t + 10_000, onNoKeyguard),
+                ScreenStateSpan(boot, boot + 5_000, onNoKeyguard),
             ),
             result,
         )

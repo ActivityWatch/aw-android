@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
@@ -192,6 +193,13 @@ class SyncInterface(context: Context) {
      * window to at most the file currently being written when cancellation is requested.
      */
     @Volatile private var cancelRequested = false
+
+    /**
+     * True while this instance's full sync holds [syncInFlight]. The guard is shared by every
+     * instance, so [cancel] must only release it when this instance owns it and its queued
+     * task was removed before starting.
+     */
+    @Volatile private var holdsSyncGuard = false
     
     /**
      * Legacy-folder migration is deferred to the first sync operation instead of
@@ -319,24 +327,37 @@ class SyncInterface(context: Context) {
         mirrorBeforeCallback: Boolean,
         callback: (Boolean, String) -> Unit
     ) {
+        if (cancelRequested) {
+            Log.i(TAG, "Sync cancelled before starting")
+            callback(false, "sync cancelled")
+            return
+        }
         if (!syncInFlight.compareAndSet(false, true)) {
             Log.i(TAG, "Sync already in flight; skipping concurrent call")
             callback(false, "skipped: sync already in flight")
             return
         }
-        val hostname = getDeviceName()
-        performSyncAsync(
-            "Full Sync",
-            { success, message ->
-                syncInFlight.set(false)
-                // Status persistence now happens in performSyncAsync, which has the
-                // parsed SyncReport; building it here again would discard the counts.
-                callback(success, message)
-            },
-            mirrorBeforeCallback
-        ) {
-            resetStagingOnce(hostname)
-            syncBoth(ServerPort.value, hostname)
+        holdsSyncGuard = true
+        try {
+            val hostname = getDeviceName()
+            performSyncAsync(
+                "Full Sync",
+                { success, message ->
+                    holdsSyncGuard = false
+                    syncInFlight.set(false)
+                    // Status persistence now happens in performSyncAsync, which has the
+                    // parsed SyncReport; building it here again would discard the counts.
+                    callback(success, message)
+                },
+                mirrorBeforeCallback
+            ) {
+                resetStagingOnce(hostname)
+                syncBoth(ServerPort.value, hostname)
+            }
+        } catch (t: Throwable) {
+            holdsSyncGuard = false
+            syncInFlight.set(false)
+            throw t
         }
     }
     
@@ -362,7 +383,8 @@ class SyncInterface(context: Context) {
     fun cancel() {
         cancelRequested = true
         val notStarted = activeExecutor?.shutdownNow().orEmpty()
-        if (notStarted.isNotEmpty()) {
+        if (holdsSyncGuard && notStarted.isNotEmpty()) {
+            holdsSyncGuard = false
             syncInFlight.set(false)
         }
     }
@@ -377,10 +399,19 @@ class SyncInterface(context: Context) {
         activeExecutor = executor
         val handler = Handler(Looper.getMainLooper())
 
-        // cancel() can land between publishing activeExecutor and this submission. The
-        // executor is then already shut down, the task never runs, and shutdownNow()
-        // reported nothing to clear, so report the failure here: the callback is what
-        // releases syncInFlight.
+        // cancel() can land before activeExecutor was published or between publishing it
+        // and submitting the task. In either case avoid running a cancelled sync and make
+        // sure the callback still runs to release syncInFlight.
+        if (cancelRequested) {
+            executor.shutdownNow()
+            Log.i(TAG, "$operation cancelled before submission")
+            handler.post { callback(false, "sync cancelled") }
+            return
+        }
+
+        // cancel() can land between the check above and this submission. The executor is
+        // then already shut down, the task never runs, and shutdownNow() reported nothing
+        // to clear, so report the failure here: the callback is what releases syncInFlight.
         try {
             executor.execute {
                 Log.i(TAG, "Starting sync operation: $operation")
@@ -388,11 +419,23 @@ class SyncInterface(context: Context) {
                 // a successful sync, the failure status must still carry the report
                 // (counts/warnings) instead of erasing what the pass actually did.
                 var nativeStatus: SyncStatus? = null
+                // The native sync can't be interrupted once it starts, so a cancelled worker
+                // must not reach it: anything it started would outlive the worker and hold
+                // syncInFlight until it finished.
+                fun cancelledBefore(step: String): Boolean {
+                    if (!cancelRequested) return false
+                    Log.i(TAG, "$operation cancelled before $step")
+                    handler.post { callback(false, "sync cancelled") }
+                    return true
+                }
                 try {
+                    if (cancelledBefore("setup")) return@execute
                     // Alarm workers can recreate the process without BackgroundService.
                     // Start and probe the local HTTP server before JNI tries to pull/push.
                     ensureSyncServer(appContext)
+                    // Can wait on a shared lock and scan folders, so cancel() may land here.
                     ensureLegacyFoldersMigrated()
+                    if (cancelledBefore("native execution")) return@execute
                     val response = syncFn()
                     val status = SyncStatus.fromJniResponse(response, System.currentTimeMillis())
                     nativeStatus = status
@@ -418,7 +461,7 @@ class SyncInterface(context: Context) {
                     }
                     persistSyncStatus(status)
                     handler.post { callback(success, message) }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     val native = nativeStatus
                     val status = if (native != null && native.success) {
                         // The native sync itself completed; this failure came from the
@@ -428,18 +471,18 @@ class SyncInterface(context: Context) {
                         native.copy(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("$step: ${e.message}"),
+                            error = SyncStatus.normalizeError("$step: ${t.message}"),
                         )
                     } else {
                         SyncStatus(
                             completedAt = System.currentTimeMillis(),
                             success = false,
-                            error = SyncStatus.normalizeError("Exception: ${e.message}"),
+                            error = SyncStatus.normalizeError("${t.javaClass.simpleName}: ${t.message}"),
                         )
                     }
                     persistSyncStatus(status)
                     handler.post {
-                        Log.e(TAG, "$operation failed", e)
+                        Log.e(TAG, "$operation failed", t)
                         callback(false, status.error ?: "sync failed")
                     }
                 } finally {
@@ -643,6 +686,15 @@ class SyncInterface(context: Context) {
                         counts[1]++
                         continue
                     }
+                    // Providers can silently uniquify or rename created files (e.g. "sync (1).db").
+                    // Writing into a renamed file would be deleted immediately by stale-DB cleanup
+                    // while falsely reporting success.
+                    if (existingFile == null && dest.name != entry.name) {
+                        Log.w(TAG, "SAF created '${dest.name}' instead of '${entry.name}'; refusing renamed mirror file")
+                        dest.delete()
+                        counts[1]++
+                        continue
+                    }
                     val out = appContext.contentResolver.openOutputStream(dest.uri, "wt")
                     if (out == null) {
                         Log.w(TAG, "Null output stream for ${entry.name} in SAF dir")
@@ -757,11 +809,19 @@ class SyncInterface(context: Context) {
                 if (deviceId != null) {
                     // Scoped deletion: only remove this device's subdirectory, and
                     // only drop the hostname dir itself when nothing else remains.
-                    // A dir holding other devices' data is never destroyed.
-                    val deviceDir = stale.findFile(deviceId)
-                    val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
-                    val empty = stale.listFiles().isEmpty()
-                    deviceGone && (!empty || stale.delete())
+                    // Verify via ContentResolver.query directly so a transient SAF query
+                    // failure (which DocumentFile.listFiles() silently maps to emptyArray())
+                    // can never trigger recursive deletion of peer data.
+                    val initialCount = querySafChildCountOrNull(stale)
+                    if (initialCount == null) {
+                        Log.w(TAG, "Leaving stale SAF hostname dir '$name'; could not verify contents")
+                        false
+                    } else {
+                        val deviceDir = stale.findFile(deviceId)
+                        val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
+                        val remainingCount = if (deviceGone) querySafChildCountOrNull(stale) else null
+                        deviceGone && remainingCount != null && (remainingCount > 0 || stale.delete())
+                    }
                 } else {
                     // Without the local device id we cannot tell whether a legacy
                     // hostname dir belongs to this device; deleting it wholesale
@@ -774,6 +834,31 @@ class SyncInterface(context: Context) {
             } else {
                 Log.w(TAG, "Could not remove stale SAF hostname dir '$name'")
             }
+        }
+    }
+
+    private fun querySafChildCountOrNull(dir: DocumentFile): Int? {
+        return try {
+            val uri = dir.uri
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return null
+                return File(path).listFiles()?.size
+            }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                uri,
+                DocumentsContract.getDocumentId(uri),
+            )
+            val cursor = appContext.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            ) ?: return null
+            cursor.use { SafMirrorCleanup.completeChildCount(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not verify SAF directory children for ${dir.name}: ${e.message}")
+            null
         }
     }
 

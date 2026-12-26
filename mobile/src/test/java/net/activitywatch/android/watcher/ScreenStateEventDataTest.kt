@@ -19,11 +19,20 @@ class ScreenStateEventDataTest {
     @Test
     fun `every state reads back from its event data`() {
         for (interactive in listOf(true, false)) {
-            for (keyguardShown in listOf(true, false)) {
+            for (keyguardShown in listOf(true, false, null)) {
                 val state = ScreenState(interactive, keyguardShown)
                 assertEquals(state, screenStateFromEventData(state.toEventData()))
             }
         }
+    }
+
+    @Test
+    fun `unknown keyguard encodes as unknown`() {
+        val data = ScreenState(interactive = true, keyguardShown = null).toEventData()
+
+        assertEquals("interactive", data.getString("screen"))
+        assertEquals("unknown", data.getString("keyguard"))
+        assertEquals(2, data.length())
     }
 
     @Test

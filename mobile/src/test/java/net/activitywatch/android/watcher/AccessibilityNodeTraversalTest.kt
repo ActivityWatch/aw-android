@@ -156,6 +156,30 @@ class AccessibilityNodeTraversalTest {
     }
 
     @Test
+    fun `findNode does not fetch children when descendInto rejects the root`() {
+        // Non-Gecko browsers pass event.source (often the WebView itself) as root.
+        // If that WebView has no title yet, findWebView must not walk its DOM children.
+        val page = Array(MAX_TRAVERSAL_NODES * 2) { FakeNode("nested_webview") }
+        val rootWebView = FakeNode("webview", *page)
+
+        val notFound = findNodeIn(rootWebView, ops, onLimit, descendInto = { it !== rootWebView }) {
+            it.id == "nested_webview"
+        }
+
+        assertNull(notFound)
+        assertEquals(0, ops.getChildCalls)
+        assertEquals(0, rootWebView.recycleCount)
+        assertTrue(warnings.isEmpty())
+
+        // A matching root itself is still returned even when descendInto rejects it.
+        val matchedRoot = findNodeIn(rootWebView, ops, onLimit, descendInto = { it !== rootWebView }) {
+            it.id == "webview"
+        }
+        assertSame(rootWebView, matchedRoot)
+        assertEquals(0, ops.getChildCalls)
+    }
+
+    @Test
     fun `traversal skips null children`() {
         val a = FakeNode("a")
         val root = FakeNode("root", null, a, null)
@@ -209,10 +233,10 @@ class AccessibilityNodeTraversalTest {
 
         assertNull(found)
         assertEquals(MAX_TRAVERSAL_DEPTH, visited)
-        // One getChild() per descent (63) plus the one node fetched at the cap and dropped.
-        assertEquals(MAX_TRAVERSAL_DEPTH, ops.getChildCalls)
+        // One getChild() per descent (63); children past MAX_TRAVERSAL_DEPTH - 1 are pruned without fetching.
+        assertEquals(MAX_TRAVERSAL_DEPTH - 1, ops.getChildCalls)
         // Every node we obtained is recycled; the root belongs to the caller.
-        assertEquals(MAX_TRAVERSAL_DEPTH, ops.recycleCalls)
+        assertEquals(MAX_TRAVERSAL_DEPTH - 1, ops.recycleCalls)
         assertEquals(0, root.recycleCount)
         assertEquals(1, warnings.size)
         assertTrue(warnings[0], warnings[0].contains("depth limit"))
@@ -226,7 +250,7 @@ class AccessibilityNodeTraversalTest {
         forEachNodeIn(root, ops, onLimit) { _, depth -> depths.add(depth) }
 
         assertEquals((0 until MAX_TRAVERSAL_DEPTH).toList(), depths)
-        assertEquals(MAX_TRAVERSAL_DEPTH, ops.recycleCalls)
+        assertEquals(MAX_TRAVERSAL_DEPTH - 1, ops.recycleCalls)
         assertEquals(0, root.recycleCount)
         assertEquals(1, warnings.size)
         assertTrue(warnings[0], warnings[0].contains("depth limit"))
@@ -315,19 +339,21 @@ class AccessibilityNodeTraversalTest {
     }
 
     @Test
-    fun `node budget covers children fetched at the depth bound`() {
-        // A very wide node sitting right at the depth bound: every one of its children is
-        // fetched and immediately dropped, so without the budget covering those fetches it
-        // could stall the main thread just as badly as an unbounded descent.
+    fun `children beyond the depth bound are never fetched via getChild`() {
+        // A very wide node sitting right at MAX_TRAVERSAL_DEPTH - 1: its children cannot be
+        // visited, so fetching them via getChild() would waste up to MAX_TRAVERSAL_NODES
+        // main-thread Binder IPCs and starve sibling branches of node budget.
         val wide = FakeNode("wide", *Array(MAX_TRAVERSAL_NODES * 10) { FakeNode("w$it") })
-        val root = FakeNode("root", chainTo(wide, MAX_TRAVERSAL_DEPTH - 1))
+        val siblingTarget = FakeNode("target")
+        val root = FakeNode("root", chainTo(wide, MAX_TRAVERSAL_DEPTH - 1), siblingTarget)
 
-        assertNull(findNodeIn(root, ops, onLimit) { false })
+        val found = findNodeIn(root, ops, onLimit) { it.id == "target" }
 
-        assertEquals(MAX_TRAVERSAL_NODES - 1, ops.getChildCalls)
-        assertEquals(MAX_TRAVERSAL_NODES - 1, ops.recycleCalls)
+        assertSame(siblingTarget, found)
+        assertEquals(MAX_TRAVERSAL_DEPTH, ops.getChildCalls)
+        assertEquals(MAX_TRAVERSAL_DEPTH - 1, ops.recycleCalls)
+        assertEquals(0, siblingTarget.recycleCount)
         assertEquals(1, warnings.size)
-        assertTrue(warnings[0], warnings[0].contains("node budget"))
         assertTrue(warnings[0], warnings[0].contains("depth limit"))
     }
 

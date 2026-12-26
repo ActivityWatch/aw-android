@@ -293,6 +293,24 @@ object CategoryTimeWidgetUpdater {
         }
 
         /**
+         * aw-webui's old default colors mapped to the current ones, per top-level
+         * category. aw-webui only swaps these when displaying, so the stored setting
+         * keeps the old value. Keep in sync with `LEGACY_DEFAULT_COLORS` and
+         * `defaultCategories` in aw-webui's src/util/classes.ts.
+         */
+        private val LEGACY_DEFAULT_COLORS = mapOf(
+            "Work" to ("#0F0" to "#4ADE80"),
+            "Media" to ("#F33" to "#F87171"),
+            "Comms" to ("#9FF" to "#67E8F9")
+        )
+
+        /** Replace a category's own old default color; keep every other color. */
+        private fun migrateLegacyDefaultColor(name: String, color: String): String {
+            val (legacy, current) = LEGACY_DEFAULT_COLORS[name] ?: return color
+            return if (color.equals(legacy, ignoreCase = true)) current else color
+        }
+
+        /**
          * Resolve the 4-element color array for the bar chart: top-3 category colors
          * (from configured settings, falling back to hardcoded defaults) + others color.
          * Silently skips invalid hex strings and uses the fallback.
@@ -306,7 +324,9 @@ object CategoryTimeWidgetUpdater {
             val colors = IntArray(4) { i ->
                 if (i < 3) {
                     val name = categoryNames.getOrNull(i)
-                    val hex = if (name != null) configuredColors[name] else null
+                    val hex = name?.let { n ->
+                        configuredColors[n]?.let { migrateLegacyDefaultColor(n, it) }
+                    }
                     if (hex != null) {
                         try {
                             Color.parseColor(expandShortHex(hex))

@@ -72,9 +72,11 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
                 val pendingResult = goAsync()
                 AsyncBroadcast.launch(
                     finish = {
-                        // Reschedule the next exact alarm, even if this update failed
+                        // Reschedule the next alarm only while at least one widget is still placed;
+                        // onDisabled() or a concurrent re-add (onEnabled/onUpdate) is serialized
+                        // through reconcilePeriodicUpdates under alarmLock.
                         try {
-                            schedulePeriodicUpdates(context)
+                            reconcilePeriodicUpdates(context)
                         } catch (e: Exception) {
                             Log.e(TAG, "Could not reschedule the periodic widget update", e)
                         }
@@ -146,6 +148,25 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
             Log.d(TAG, "Showing loading indicator for widget $appWidgetId")
         }
 
+        // Serializes widget-count inspection + alarm mutation across onEnabled, onDisabled,
+        // onUpdate, and ACTION_PERIODIC_UPDATE's IO completion callback so a finishing empty
+        // check cannot pause and cancel an alarm just armed by a newly placed widget.
+        private val alarmLock = Any()
+
+        internal fun reconcilePeriodicUpdates(context: Context) {
+            synchronized(alarmLock) {
+                val appWidgetManager = AppWidgetManager.getInstance(context)
+                val ids = appWidgetManager.getAppWidgetIds(
+                    ComponentName(context, CategoryTimeWidgetProvider::class.java)
+                )
+                if (ids.isNotEmpty()) {
+                    schedulePeriodicUpdates(context)
+                } else {
+                    cancelPeriodicUpdates(context)
+                }
+            }
+        }
+
         private fun getUpdateIntent(context: Context): PendingIntent {
             val intent = Intent(context, CategoryTimeWidgetProvider::class.java).apply {
                 action = ACTION_PERIODIC_UPDATE
@@ -159,34 +180,38 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
         }
 
         fun schedulePeriodicUpdates(context: Context) {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pendingIntent = getUpdateIntent(context)
+            synchronized(alarmLock) {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val pendingIntent = getUpdateIntent(context)
 
-            // Start exact alarm that fires once
-            try {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
-                    pendingIntent
-                )
-                Log.d(TAG, "Scheduled exact AlarmManager update in 5 minutes")
-            } catch (e: SecurityException) {
-                // In Android 14+, SCHEDULE_EXACT_ALARM might be revoked by user
-                Log.e(TAG, "Cannot schedule exact alarm without permission, falling back to inexact", e)
-                alarmManager.setInexactRepeating(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
-                    UPDATE_INTERVAL_MS,
-                    pendingIntent
-                )
+                // Start exact alarm that fires once
+                try {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
+                        pendingIntent
+                    )
+                    Log.d(TAG, "Scheduled exact AlarmManager update in 5 minutes")
+                } catch (e: SecurityException) {
+                    // In Android 14+, SCHEDULE_EXACT_ALARM might be revoked by user
+                    Log.e(TAG, "Cannot schedule exact alarm without permission, falling back to inexact", e)
+                    alarmManager.setInexactRepeating(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
+                        UPDATE_INTERVAL_MS,
+                        pendingIntent
+                    )
+                }
             }
         }
 
         fun cancelPeriodicUpdates(context: Context) {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pendingIntent = getUpdateIntent(context)
-            alarmManager.cancel(pendingIntent)
-            Log.d(TAG, "Cancelled AlarmManager periodic updates")
+            synchronized(alarmLock) {
+                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val pendingIntent = getUpdateIntent(context)
+                alarmManager.cancel(pendingIntent)
+                Log.d(TAG, "Cancelled AlarmManager periodic updates")
+            }
         }
     }
 }

@@ -395,7 +395,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ~/.m2/repository/org/robolectric
-        key: robolectric-${{ hashFiles('mobile/build.gradle', 'mobile/src/test/**') }}
+        key: robolectric-${{ hashFiles('mobile/build.gradle') }}
         restore-keys: robolectric-
 
     # Test

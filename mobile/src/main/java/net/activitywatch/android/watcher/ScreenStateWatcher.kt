@@ -26,7 +26,7 @@ const val SCREEN_STATE_BUCKET_TYPE = "os.screen.state"
  * up on the next one.
  *
  * Each event in [SCREEN_STATE_BUCKET_ID] is a span of constant state, with data
- * `{"screen": "interactive" | "non-interactive", "keyguard": "shown" | "hidden"}`. A new
+ * `{"screen": "interactive" | "non-interactive", "keyguard": "shown" | "hidden" | "unknown"}`. A new
  * span starts whenever either value changes, for as little as a millisecond: an unlock
  * usually passes through a moment with the screen interactive and the keyguard still shown,
  * or, with a fingerprint from screen-off, with the keyguard hidden and the screen not yet
@@ -35,9 +35,10 @@ const val SCREEN_STATE_BUCKET_TYPE = "os.screen.state"
  *
  * - `screen` is Android's interactive state, not whether the display is lit: an always-on
  *   display is lit while non-interactive.
- * - `keyguard` is whether the lock screen is shown; an app shown over it (camera, calls)
- *   leaves it shown.
- * - There is no event while either value is unknown: before the first events in Android's
+ * - `keyguard` is whether the lock screen is shown (`"shown"` / `"hidden"`), or `"unknown"`
+ *   when no keyguard event has been seen (for example on devices with no lock screen); an app
+ *   shown over the lock screen (camera, calls) leaves it `"shown"`.
+ * - There is no event while `screen` is unknown: before the first screen event in Android's
  *   history, and from a shutdown until the events recorded at the next startup.
  * - The last span runs until the time of the read and is extended by the next one.
  * - Spans never overlap. A change that Android adds to its history after a read but dates
@@ -185,7 +186,14 @@ private fun parseServerTimestamp(timestamp: String): Instant? =
 internal fun ScreenState.toEventData(): JSONObject =
     JSONObject()
         .put("screen", if (interactive) "interactive" else "non-interactive")
-        .put("keyguard", if (keyguardShown) "shown" else "hidden")
+        .put(
+            "keyguard",
+            when (keyguardShown) {
+                true -> "shown"
+                false -> "hidden"
+                null -> "unknown"
+            },
+        )
 
 internal fun screenStateFromEventData(data: JSONObject?): ScreenState? {
     if (data == null) return null
@@ -197,6 +205,7 @@ internal fun screenStateFromEventData(data: JSONObject?): ScreenState? {
     val keyguardShown = when (data.optString("keyguard")) {
         "shown" -> true
         "hidden" -> false
+        "unknown" -> null
         else -> return null
     }
     return ScreenState(interactive, keyguardShown)

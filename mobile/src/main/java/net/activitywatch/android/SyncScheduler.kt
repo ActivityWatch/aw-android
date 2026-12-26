@@ -9,6 +9,7 @@ import android.os.Looper
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private const val TAG = "SyncScheduler"
@@ -29,8 +30,11 @@ private const val ACTION_SYNC_ALARM = "net.activitywatch.android.SYNC_ALARM"
 class SyncScheduler(private val context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private val prefs = AWPreferences(context)
-    private lateinit var syncInterface: SyncInterface
-    private var isRunning = false
+    private val lifecycleLock = Any()
+    @Volatile private var syncInterface: SyncInterface? = null
+    @Volatile private var isRunning = false
+    private var startGeneration = 0L
+    private var initJob: Job? = null
 
     private val syncRunnable = object : Runnable {
         override fun run() {
@@ -42,43 +46,61 @@ class SyncScheduler(private val context: Context) {
     }
 
     fun start() {
-        if (isRunning) {
-            Log.w(TAG, "Sync scheduler already running")
-            return
-        }
-
-        Log.i(TAG, "Starting sync scheduler - first sync in 1 minute, then every 15 minutes")
-        isRunning = true
-
-        // Construct SyncInterface on IO — its init{} block resolves the sync directory,
-        // sets XDG env vars, and calls JNI (getDeviceName), all of which can block on
-        // cold starts and would risk an ANR if done on the main thread.
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                syncInterface = SyncInterface(context)
-
-                // Handler and AlarmManager calls are thread-safe; post from IO is fine.
-                val firstRunAt = System.currentTimeMillis() + 60 * 1000L
-                // A sync from before a stop()/start() may still be in flight and repost
-                // syncRunnable when it completes; removing first keeps a single chain.
-                handler.removeCallbacks(syncRunnable)
-                handler.postDelayed(syncRunnable, 60 * 1000L)
-                prefs.setSchedulerNextRunAt(firstRunAt)
-                scheduleAlarm()
-            } catch (e: UnsatisfiedLinkError) {
-                Log.e(TAG, "aw-sync native library unavailable; sync scheduler disabled", e)
-                isRunning = false
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start sync scheduler", e)
-                isRunning = false
+        val generation: Long
+        synchronized(lifecycleLock) {
+            if (isRunning) {
+                Log.w(TAG, "Sync scheduler already running")
+                return
+            }
+            Log.i(TAG, "Starting sync scheduler - first sync in 1 minute, then every 15 minutes")
+            isRunning = true
+            generation = ++startGeneration
+            initJob?.cancel()
+            // Construct SyncInterface on IO — its init{} block resolves the sync directory,
+            // sets XDG env vars, and calls JNI (getDeviceName), all of which can block on
+            // cold starts and would risk an ANR if done on the main thread.
+            initJob = CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val si = SyncInterface(context)
+                    synchronized(lifecycleLock) {
+                        if (!isRunning || generation != startGeneration) {
+                            Log.i(TAG, "Sync scheduler stopped during init; skipping arming")
+                            return@launch
+                        }
+                        syncInterface = si
+                        // Handler and AlarmManager calls are thread-safe; post from IO is fine.
+                        val firstRunAt = System.currentTimeMillis() + 60 * 1000L
+                        // A sync from before a stop()/start() may still be in flight and repost
+                        // syncRunnable when it completes; removing first keeps a single chain.
+                        handler.removeCallbacks(syncRunnable)
+                        handler.postDelayed(syncRunnable, 60 * 1000L)
+                        prefs.setSchedulerNextRunAt(firstRunAt)
+                        scheduleAlarm()
+                    }
+                } catch (e: UnsatisfiedLinkError) {
+                    Log.e(TAG, "aw-sync native library unavailable; sync scheduler disabled", e)
+                    synchronized(lifecycleLock) {
+                        if (generation == startGeneration) isRunning = false
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to start sync scheduler", e)
+                    synchronized(lifecycleLock) {
+                        if (generation == startGeneration) isRunning = false
+                    }
+                }
             }
         }
     }
 
     fun stop() {
         Log.i(TAG, "Stopping sync scheduler (Handler chain stopped; AlarmManager fallback kept alive)")
-        isRunning = false
-        handler.removeCallbacks(syncRunnable)
+        synchronized(lifecycleLock) {
+            startGeneration++
+            isRunning = false
+            initJob?.cancel()
+            initJob = null
+            handler.removeCallbacks(syncRunnable)
+        }
         // Intentionally do NOT cancel the AlarmManager alarm here: if the service is killed by
         // the OS (including on OEM devices that suppress START_STICKY restarts), the alarm must
         // survive to fire SyncAlarmReceiver. The alarm is only ever registered once (in start())
@@ -107,11 +129,12 @@ class SyncScheduler(private val context: Context) {
     }
 
     private fun performSync() {
+        val si = syncInterface ?: return
         Log.i(TAG, "Performing automatic sync...")
         // Recorded when the pass starts too, so an alarm delivered while it runs sees it.
         prefs.setHandlerPassAt(System.currentTimeMillis())
 
-        syncInterface.syncBothAsync { success, message ->
+        si.syncBothAsync { success, message ->
             if (success) {
                 Log.i(TAG, "Automatic sync completed successfully: $message")
             } else {

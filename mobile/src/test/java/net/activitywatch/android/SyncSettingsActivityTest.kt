@@ -1,6 +1,9 @@
 package net.activitywatch.android
 
+import android.content.Intent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -546,6 +549,25 @@ class SyncSettingsActivityTest {
                     peers = SyncStatus.decodePeers(encoded),
                 ),
             ),
+        )
+    }
+
+    @Test
+    fun hasReadWritePersistableSafGrant_requiresBothReadAndWriteFlags() {
+        assertFalse(hasReadWritePersistableSafGrant(0))
+        assertFalse(hasReadWritePersistableSafGrant(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        assertFalse(hasReadWritePersistableSafGrant(Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+        assertTrue(
+            hasReadWritePersistableSafGrant(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        )
+        assertTrue(
+            hasReadWritePersistableSafGrant(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
         )
     }
 }

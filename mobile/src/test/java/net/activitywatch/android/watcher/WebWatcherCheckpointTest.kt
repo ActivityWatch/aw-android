@@ -97,8 +97,10 @@ class WebWatcherCheckpointTest {
 
     @Test
     fun `no checkpoints after the service is destroyed`() {
-        val receiver = field("packageChangeReceiver").get(service) as BroadcastReceiver
-        service.registerReceiver(receiver, IntentFilter(Intent.ACTION_PACKAGE_ADDED))
+        val packageReceiver = field("packageChangeReceiver").get(service) as BroadcastReceiver
+        service.registerReceiver(packageReceiver, IntentFilter(Intent.ACTION_PACKAGE_ADDED))
+        val screenOffReceiver = field("screenOffReceiver").get(service) as BroadcastReceiver
+        service.registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
         handleUrl("example.org/page", browser)
         advance(30)
 

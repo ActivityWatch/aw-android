@@ -93,7 +93,13 @@ class UsageStatsWatcher constructor(val context: Context) {
             val accessibilityManager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
             val accessibilityServices = accessibilityManager.getEnabledAccessibilityServiceList(
                 AccessibilityEvent.TYPES_ALL_MASK)
-            return accessibilityServices.any { it.id.contains(context.packageName) }
+            return accessibilityServices.any {
+                isOwnAccessibilityService(
+                    servicePackageName = it.resolveInfo?.serviceInfo?.packageName,
+                    serviceId = it.id,
+                    appPackageName = context.packageName,
+                )
+            }
         }
     }
 
@@ -183,7 +189,7 @@ class UsageStatsWatcher constructor(val context: Context) {
     // TODO: Maybe return end of event instead of start?
     private fun getLastEventTime(): Instant? {
         val lastEvent = getLastEvent()
-        Log.w(TAG, "Last event: $lastEvent")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Last event: $lastEvent")
 
         return if(lastEvent != null) {
             val timestampString = lastEvent.getString("timestamp")
@@ -354,4 +360,16 @@ class UsageStatsWatcher constructor(val context: Context) {
      */
     fun isUsingDiscreteEvents(): Boolean = useSessionBasedEvents
 
+}
+
+internal fun isOwnAccessibilityService(
+    servicePackageName: String?,
+    serviceId: String?,
+    appPackageName: String,
+): Boolean {
+    if (!servicePackageName.isNullOrEmpty()) {
+        return servicePackageName == appPackageName
+    }
+    val idPkg = serviceId?.substringBefore('/', missingDelimiterValue = "") ?: return false
+    return idPkg == appPackageName
 }

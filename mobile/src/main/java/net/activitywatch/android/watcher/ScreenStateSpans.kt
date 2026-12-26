@@ -3,8 +3,11 @@ package net.activitywatch.android.watcher
 import android.app.usage.UsageEvents
 import net.activitywatch.android.data.UsageEvent
 
-/** Whether the screen is interactive and whether the keyguard (lock screen) is shown. */
-internal data class ScreenState(val interactive: Boolean, val keyguardShown: Boolean)
+/**
+ * Whether the screen is interactive and whether the keyguard (lock screen) is shown,
+ * or null when no keyguard event has been seen (for example on devices with no lock screen).
+ */
+internal data class ScreenState(val interactive: Boolean, val keyguardShown: Boolean?)
 
 /** A stretch of time, in epoch milliseconds, during which [state] held throughout. */
 internal data class ScreenStateSpan(val start: Long, val end: Long, val state: ScreenState)
@@ -32,8 +35,9 @@ internal val SCREEN_STATE_EVENT_TYPES = setOf(
  * Turns screen and keyguard events into spans of constant state.
  *
  * The two states are tracked separately and a span ends when either changes, so the keyguard
- * being shown or hidden while the screen is off is a change too. A span exists only while
- * both states are known from an event: a shutdown makes both unknown, and the events
+ * being shown or hidden while the screen is off is a change too. A span exists while the
+ * screen state is known from an event, even if no keyguard event has been seen (devices with
+ * no lock screen never emit keyguard events): a shutdown makes both unknown, and the events
  * recorded at the next startup establish them again. The events of one millisecond are
  * applied together, in the order given, and only the state after the last of them counts:
  * Android records several at once, at a startup for instance, and the states they pass
@@ -124,8 +128,7 @@ internal fun parseScreenStateSpans(
             }
         }
         val i = interactive
-        val k = keyguardShown
-        val state = if (i != null && k != null) ScreenState(i, k) else null
+        val state = if (i != null) ScreenState(i, keyguardShown) else null
         if (resumed != null && at < resumed.end && state == resumed.state) {
             spans.clear()
             open = resumed.state

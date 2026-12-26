@@ -49,4 +49,26 @@ class BasicTest {
         assertEquals(1, events.length())
         assertEquals("value", events.getJSONObject(0).getJSONObject("data").getString("key"))
     }
+
+    @Test
+    fun getEventsWithoutLimitReturnsEveryEvent() {
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val ri = RustInterface(appContext)
+        val bucketId = "test-${UUID.randomUUID()}"
+        ri.createBucket("""{"id": "$bucketId", "type": "test", "hostname": "test", "client": "test"}""")
+        val start = Instant.now().minusSeconds(60)
+        for (i in 0 until 3) {
+            // pulsetime 0 and distinct data, so each event is stored on its own.
+            ri.heartbeat(
+                bucketId,
+                """{"timestamp": "${start.plusSeconds(i * 10L)}", "duration": 1, "data": {"i": $i}}""",
+                0.0,
+            )
+        }
+
+        // The default limit goes through the native call; LIMIT 0 would return no events.
+        val events = ri.getEventsJSON(bucketId)
+
+        assertEquals(3, events.length())
+    }
 }
