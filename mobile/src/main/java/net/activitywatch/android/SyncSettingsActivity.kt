@@ -1,6 +1,7 @@
 package net.activitywatch.android
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -148,18 +149,15 @@ class SyncSettingsActivity : AppCompatActivity() {
             if (result.resultCode == Activity.RESULT_OK) {
                 val uri: Uri = result.data?.data ?: return@registerForActivityResult
 
-                // Only persist the subset of flags the provider actually granted — passing
-                // modes the provider didn't offer causes SecurityException.
+                // SAF mirroring needs both read (list/find) and write (create/truncate/delete).
+                // Reject read-only or write-only grants before releasing the previous working URI.
                 val grantedFlags = result.data?.flags ?: 0
-                val persistableFlags = grantedFlags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-
-                // If no persistable flags were granted at all, the URI won't survive a reboot.
-                // Abort so the previously-working directory config remains intact.
-                if (persistableFlags == 0) {
-                    Log.w(TAG, "Document provider granted no persistable flags — aborting directory update")
-                    Toast.makeText(this, "Could not secure persistent access to selected directory", Toast.LENGTH_SHORT).show()
+                if (!hasReadWritePersistableSafGrant(grantedFlags)) {
+                    Log.w(TAG, "Document provider did not grant both read and write flags ($grantedFlags) — aborting directory update")
+                    Toast.makeText(this, "Selected directory did not grant read and write access", Toast.LENGTH_LONG).show()
                     return@registerForActivityResult
                 }
+                val persistableFlags = REQUIRED_SAF_GRANT_FLAGS
 
                 // Take the NEW grant BEFORE releasing the old one. If takePersistableUriPermission
                 // fails, we abort early so the previously-working grant remains intact.
@@ -231,7 +229,12 @@ class SyncSettingsActivity : AppCompatActivity() {
                 // Suggest a sensible starting location (Downloads if available)
                 putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownloads"))
             }
-            openDocumentTree.launch(intent)
+            try {
+                openDocumentTree.launch(intent)
+            } catch (e: ActivityNotFoundException) {
+                Log.w(TAG, "No document tree picker available on device", e)
+                Toast.makeText(this, "No folder picker available on this device", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -333,3 +336,9 @@ class SyncSettingsActivity : AppCompatActivity() {
         }
     }
 }
+
+internal const val REQUIRED_SAF_GRANT_FLAGS =
+    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
+internal fun hasReadWritePersistableSafGrant(grantedFlags: Int): Boolean =
+    (grantedFlags and REQUIRED_SAF_GRANT_FLAGS) == REQUIRED_SAF_GRANT_FLAGS
