@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout
+<!-- Scrolls when large text or a short window leaves no room for all permissions. -->
+<ScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fillViewport="true">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:orientation="vertical"
     android:padding="16dp"
     android:gravity="center">
@@ -75,7 +82,8 @@
     <com.google.android.material.divider.MaterialDivider
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginVertical="10dp"/>
+        android:layout_marginVertical="10dp"
+        app:dividerColor="@color/onboarding_divider"/>
 
     <!-- Accessibility Permission -->
     <TextView
@@ -119,7 +127,8 @@
     <com.google.android.material.divider.MaterialDivider
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginVertical="10dp"/>
+        android:layout_marginVertical="10dp"
+        app:dividerColor="@color/onboarding_divider"/>
 
     <!-- Exact Alarm Permission (for Widgets) -->
     <TextView
@@ -165,7 +174,8 @@
     <com.google.android.material.divider.MaterialDivider
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:layout_marginVertical="10dp"/>
+        android:layout_marginVertical="10dp"
+        app:dividerColor="@color/onboarding_divider"/>
 
     <!-- Notification Access Permission (for Media Watcher) -->
     <TextView
@@ -209,3 +219,5 @@
     </LinearLayout>
     </LinearLayout>
 </LinearLayout>
+
+</ScrollView>
