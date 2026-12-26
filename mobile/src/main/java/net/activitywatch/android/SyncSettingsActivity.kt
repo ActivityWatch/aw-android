@@ -24,7 +24,16 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.appcompat.widget.SwitchCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import net.activitywatch.android.sync.RemoteImportTransport
 import net.activitywatch.android.sync.RemoteUsageWorker
+import net.activitywatch.android.sync.UploadError
+import net.activitywatch.android.sync.uploadError
+import net.activitywatch.android.sync.recordUploadError
+import net.activitywatch.android.sync.remoteUsageProgress
 import net.activitywatch.android.sync.readRemoteUsageConfig
 import net.activitywatch.android.sync.remoteUsageConfig
 import java.text.DateFormat
@@ -256,8 +265,8 @@ class SyncSettingsActivity : AppCompatActivity() {
     }
 
     private fun showRemoteUsageSettings() {
-        val config = try {
-            readRemoteUsageConfig(remoteUsageConfig(this))
+        val (config, progress) = try {
+            readRemoteUsageConfig(remoteUsageConfig(this)) to readRemoteUsageConfig(remoteUsageProgress(this))
         } catch (_: Exception) {
             Toast.makeText(this, R.string.remote_usage_settings_error, Toast.LENGTH_SHORT).show()
             return
@@ -272,9 +281,21 @@ class SyncSettingsActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
+        val lastUpload = progress?.optLong("lastUpload")?.takeIf { it > 0 }?.let {
+            DateFormat.getDateTimeInstance().format(Date(it))
+        } ?: getString(R.string.remote_usage_never)
+        val lastError = UploadError.values().find { it.name == progress?.optString("lastError") }
+        val status = TextView(this).apply {
+            text = getString(
+                R.string.remote_usage_status,
+                lastUpload,
+                getString(lastError?.message ?: R.string.remote_usage_none),
+            )
+        }
         val fields = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(context).apply { setText(R.string.remote_usage_explanation) })
+            addView(status)
             addView(url)
             addView(key)
         }
@@ -287,14 +308,41 @@ class SyncSettingsActivity : AppCompatActivity() {
             builder.setNeutralButton(R.string.remote_usage_disable) { _, _ -> RemoteUsageWorker.disable(this) }
         }
         val dialog = builder.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            try {
-                RemoteUsageWorker.enable(this, url.text.toString().trim(), key.text.toString().trim())
-                dialog.dismiss()
+        val enable = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        enable.setOnClickListener {
+            val address = url.text.toString().trim()
+            val token = key.text.toString().trim()
+            val transport = try {
+                RemoteImportTransport(address)
             } catch (_: IllegalArgumentException) {
                 url.error = getString(R.string.remote_usage_invalid)
-            } catch (_: Exception) {
-                url.error = getString(R.string.remote_usage_settings_error)
+                return@setOnClickListener
+            }
+            if (!RemoteImportTransport.validApiKey(token)) {
+                key.error = getString(R.string.remote_usage_invalid)
+                return@setOnClickListener
+            }
+            enable.isEnabled = false
+            url.isEnabled = false
+            key.isEnabled = false
+            status.setText(R.string.remote_usage_checking)
+            lifecycleScope.launch {
+                val error = withContext(Dispatchers.IO) { transport.checkServer().uploadError(probe = true) }
+                if (!dialog.isShowing) return@launch
+                enable.isEnabled = true
+                url.isEnabled = true
+                key.isEnabled = true
+                try {
+                    if (error != null) {
+                        status.setText(error.message)
+                        recordUploadError(applicationContext, config?.optString("session"), error)
+                    } else {
+                        RemoteUsageWorker.enable(applicationContext, address, token)
+                        dialog.dismiss()
+                    }
+                } catch (_: Exception) {
+                    status.setText(R.string.remote_usage_settings_error)
+                }
             }
         }
     }

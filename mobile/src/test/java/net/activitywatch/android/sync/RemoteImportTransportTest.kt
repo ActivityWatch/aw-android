@@ -16,7 +16,7 @@ import org.junit.Test
 class RemoteImportTransportTest {
     private val body = """{"buckets":{}}""".toByteArray()
 
-    private class FakeConnection(
+    internal open class FakeConnection(
         url: URL,
         private val status: Int,
         private val reply: ByteArray = byteArrayOf(),
@@ -30,6 +30,36 @@ class RemoteImportTransportTest {
         override fun disconnect() { disconnected = true }
         override fun usingProxy() = false
         override fun connect() = Unit
+    }
+
+    @Test fun checksRustVersionWithoutCredentialsOrRedirects() {
+        for (version in listOf("v0.14.2 (rust)", "v(unknown) (rust)", "v0.15.0-dev+123 (Rust)  ")) {
+            lateinit var request: FakeConnection
+            val transport = RemoteImportTransport("https://alpha.example/aw/") {
+                request = FakeConnection(it, 200, """{"version":"$version"}""".toByteArray())
+                request
+            }
+            assertEquals(RemoteImportTransport.Result.Accepted, transport.checkServer())
+            assertEquals("https://alpha.example/aw/api/0/info", request.url.toString())
+            assertEquals("GET", request.requestMethod)
+            assertEquals(null, request.getRequestProperty("Authorization"))
+            assertFalse(request.instanceFollowRedirects)
+            assertFalse(request.useCaches)
+            assertEquals(0, request.written.size())
+            assertTrue(request.disconnected)
+        }
+    }
+
+    @Test fun rejectsPythonLoginPagesMissingVersionAndRedirects() {
+        for (reply in listOf("""{"version":"v0.14.3"}""", """{"hostname":"(rust)"}""",
+            """{"version":"rust proxy"}""", "<html>sign in</html>", "x".repeat(20000))) {
+            val transport = RemoteImportTransport("https://alpha.example") {
+                FakeConnection(it, 200, reply.toByteArray())
+            }
+            assertEquals(UploadError.SERVER, transport.checkServer().uploadError(probe = true))
+        }
+        val redirect = RemoteImportTransport("https://alpha.example") { FakeConnection(it, 302) }
+        assertEquals(UploadError.SERVER, redirect.checkServer().uploadError(probe = true))
     }
 
     @Test fun sendsBearerOnlyToTheConfiguredImportEndpoint() {

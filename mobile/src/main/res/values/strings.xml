@@ -54,7 +54,18 @@
     <string name="remote_usage_key">Server API key</string>
     <string name="remote_usage_enable">Enable or update</string>
     <string name="remote_usage_disable">Disable</string>
-    <string name="remote_usage_explanation">Send new app names and usage times to a server you trust. This does not send browser history or media activity. Folder sync and local recording are unchanged.</string>
+    <string name="remote_usage_explanation">Send new app names, package names and usage times to a trusted aw-server-rust server over HTTPS. This does not send browser history or media activity. Folder sync and local recording are unchanged.</string>
+    <string name="remote_usage_status">Last upload: %1$s\nLast error: %2$s</string>
+    <string name="remote_usage_never">never</string>
+    <string name="remote_usage_none">none</string>
+    <string name="remote_usage_checking">Checking server…</string>
+    <string name="remote_usage_server">Direct sync requires aw-server-rust. Check that /api/0/info is accessible without a key.</string>
+    <string name="remote_usage_auth">Access denied. Check the server API key.</string>
+    <string name="remote_usage_tls">Secure connection failed. Check the server certificate.</string>
+    <string name="remote_usage_network">Server unavailable. Check the connection and try again.</string>
+    <string name="remote_usage_rejected">Server did not confirm the import.</string>
+    <string name="remote_usage_local">Could not read or save local sync data.</string>
+    <string name="remote_usage_large">Upload too large. Sync paused.</string>
     <string name="remote_usage_invalid">Enter an HTTPS server URL and a valid API key.</string>
     <string name="remote_usage_settings_error">Could not save or read direct sync settings.</string>
 </resources>

@@ -1,6 +1,7 @@
 package net.activitywatch.android.sync
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -26,64 +27,59 @@ private val remoteUsageLock = Any()
 /** Separate from file sync: never starts or depends on the sync-directory worker. */
 class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result = try {
-        transfer()
+        val config = readRemoteUsageConfig(remoteUsageConfig(applicationContext))
+        if (config == null) Result.success() else runUpload(config)
     } catch (_: IOException) {
         Result.retry()
     } catch (_: org.json.JSONException) {
         Result.retry()
-    } catch (_: IllegalArgumentException) {
-        Result.failure()
     }
 
-    private fun transfer(): Result {
+    private fun runUpload(config: JSONObject): Result {
+        val error = try {
+            transfer(config)
+        } catch (_: IOException) {
+            UploadError.LOCAL
+        } catch (_: org.json.JSONException) {
+            UploadError.LOCAL
+        } catch (_: IllegalArgumentException) {
+            UploadError.LOCAL
+        } ?: return Result.success()
+        recordUploadError(applicationContext, config.optString("session"), error)
+        return if (error.retry) Result.retry() else Result.failure()
+    }
+
+    private fun transfer(config: JSONObject): UploadError? {
+        val started = SystemClock.elapsedRealtime()
         val configFile = remoteUsageConfig(applicationContext)
-        val config = readRemoteUsageConfig(configFile) ?: return Result.success()
         val transport = RemoteImportTransport(config.getString("url"))
         val session = config.getString("session")
         val cursor = remoteUsageProgress(applicationContext)
         val state = readRemoteUsageConfig(cursor)?.takeIf { it.optString("session") == session }
             ?: JSONObject().put("session", session).put("start", config.getLong("start"))
         val ri = RustInterface(applicationContext)
-        if (!ri.getBucketsJSON().has(SESSION_BUCKET_ID)) return Result.success()
+        if (!ri.getBucketsJSON().has(SESSION_BUCKET_ID)) return null
         val localEvents = ri.getEventsJSON(SESSION_BUCKET_ID, 1)
         // The local watcher can extend the most recent event. Don't export a
         // slice until a newer event proves everything before its start is closed.
-        if (localEvents.length() == 0) return Result.success()
+        if (localEvents.length() == 0) return null
         val closedThrough = Instant.parse(localEvents.getJSONObject(0).getString("timestamp")).toEpochMilli()
         val host = deviceHostname(applicationContext)
 
-        repeat(8) {
-            if (isStopped || readRemoteUsageConfig(configFile)?.optString("session") != session) {
-                return Result.success()
-            }
-            val start = state.getLong("start")
-            val end = start + TimeUnit.MINUTES.toMillis(15)
-            if (end > closedThrough) return Result.success()
-            var pending = state.optString("batch")
-            if (!state.has("batch")) {
+        return uploadClosedWindows(
+            state, closedThrough,
+            batch = { start, end ->
                 val periods = JSONArray().put("${Instant.ofEpochMilli(start)}/${Instant.ofEpochMilli(end)}")
                 val events = JSONArray(ri.query("RETURN = query_bucket(\"$SESSION_BUCKET_ID\");", periods.toString()))
                     .getJSONArray(0)
-                pending = remoteUsageBatch(host, events)?.decodeToString().orEmpty()
-                if (pending.toByteArray().size > RemoteImportTransport.MAX_BATCH_BYTES) return Result.failure()
-                // Store the exact payload before sending. A lost response or a
-                // process restart replays the same import, not newly queried rows.
-                if (!persistIfCurrent(configFile, cursor, session, state.put("batch", pending))) return Result.success()
-            }
-            if (pending.isNotEmpty()) {
-                if (isStopped || readRemoteUsageConfig(configFile)?.optString("session") != session) {
-                    return Result.success()
-                }
-                when (transport.send(config.getString("key"), pending.toByteArray())) {
-                    RemoteImportTransport.Result.Accepted -> Unit
-                    RemoteImportTransport.Result.Offline, is RemoteImportTransport.Result.Retry -> return Result.retry()
-                    else -> return Result.failure()
-                }
-            }
-            state.remove("batch")
-            if (!persistIfCurrent(configFile, cursor, session, state.put("start", end))) return Result.success()
-        }
-        return Result.success()
+                remoteUsageBatch(host, events)
+            },
+            transport = transport,
+            key = config.getString("key"),
+            current = { !isStopped && readRemoteUsageConfig(configFile)?.optString("session") == session },
+            save = { persistIfCurrent(configFile, cursor, session, it) },
+            elapsedMs = { SystemClock.elapsedRealtime() - started },
+        )
     }
 
     companion object {
@@ -98,7 +94,7 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
 
         internal fun enable(context: Context, url: String, key: String) = synchronized(remoteUsageLock) {
             RemoteImportTransport(url)
-            require(key.isNotEmpty() && key.all { it in '!'..'~' }) { "Enter a valid server API key" }
+            require(RemoteImportTransport.validApiKey(key)) { "Enter a valid server API key" }
             val file = remoteUsageConfig(context)
             val previous = readRemoteUsageConfig(file)
             val sameDestination = previous?.optString("url") == url
@@ -130,8 +126,17 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
 internal fun remoteUsageConfig(context: Context) =
     AtomicFile(File(context.noBackupFilesDir, "remote-usage-config.json"))
 
-private fun remoteUsageProgress(context: Context) =
+internal fun remoteUsageProgress(context: Context) =
     AtomicFile(File(context.noBackupFilesDir, "remote-usage-progress.json"))
+
+internal fun recordUploadError(context: Context, session: String?, error: UploadError) =
+    synchronized(remoteUsageLock) {
+        val config = readRemoteUsageConfig(remoteUsageConfig(context))
+        if (config?.optString("session") != session) return@synchronized
+        val file = remoteUsageProgress(context)
+        val state = readRemoteUsageConfig(file) ?: JSONObject()
+        writeRemoteUsageConfig(file, state.put("lastError", error.name))
+    }
 
 internal fun readRemoteUsageConfig(file: AtomicFile): JSONObject? = synchronized(remoteUsageLock) {
     try {
