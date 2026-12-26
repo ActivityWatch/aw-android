@@ -24,3 +24,9 @@ internal val stripProtocol: (String) -> String = { url ->
 // momentarily-cleared address bar) is treated as "no url", not as a real value.
 internal fun processExtractedText(rawText: String?): String? =
     rawText?.takeIf { it.isNotBlank() }
+
+// Chrome's focused omnibox holds typed text and the "Search or type URL"
+// placeholder (aw-android#409). Brave already skips that node; this is the
+// same skip without depending on AccessibilityNodeInfo.
+internal fun takeUrlBarText(rawText: String?, isFocused: Boolean, ignoreFocused: Boolean): String? =
+    if (ignoreFocused && isFocused) null else processExtractedText(rawText)

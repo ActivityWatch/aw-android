@@ -107,6 +107,10 @@ class SessionParser(private val context: Context) {
     ): IngestBatch {
         val currentTime = until
         val usageEvents = usageStatsManager.queryEvents(minOf(sessionsSince, unlocksSince), currentTime)
+        if (usageEvents == null) {
+            Log.w(TAG, "queryEvents returned null (user locked or usage stats unavailable); skipping batch")
+            return IngestBatch(emptyList(), emptyList())
+        }
         val rawEvents = mutableListOf<UsageEvent>()
         val unlockTimestamps = mutableListOf<Long>()
 
@@ -142,7 +146,10 @@ class SessionParser(private val context: Context) {
      * Parse unlock (KEYGUARD_HIDDEN) events for a period starting from a timestamp
      */
     fun parseUnlockEventsForPeriod(startTimestamp: Long, endTimestamp: Long): List<Long> {
-        val usageEvents = usageStatsManager.queryEvents(startTimestamp, endTimestamp)
+        val usageEvents = usageStatsManager.queryEvents(startTimestamp, endTimestamp) ?: run {
+            Log.w(TAG, "queryEvents returned null while reading unlock events")
+            return emptyList()
+        }
         val unlockTimestamps = mutableListOf<Long>()
 
         while (usageEvents.hasNextEvent()) {
@@ -167,7 +174,11 @@ class SessionParser(private val context: Context) {
     /**
      * Extract raw events from UsageEvents iterator
      */
-    private fun extractRawEvents(usageEvents: UsageEvents): List<UsageEvent> {
+    private fun extractRawEvents(usageEvents: UsageEvents?): List<UsageEvent> {
+        if (usageEvents == null) {
+            Log.w(TAG, "queryEvents returned null (user locked or usage stats unavailable)")
+            return emptyList()
+        }
         val events = mutableListOf<UsageEvent>()
 
         while (usageEvents.hasNextEvent()) {
@@ -198,7 +209,8 @@ class SessionParser(private val context: Context) {
             UsageEvents.Event.ACTIVITY_RESUMED, // Also covers MOVE_TO_FOREGROUND (same value)
             UsageEvents.Event.ACTIVITY_PAUSED, // Also covers MOVE_TO_BACKGROUND (same value)
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-            UsageEvents.Event.DEVICE_SHUTDOWN -> true
+            UsageEvents.Event.DEVICE_SHUTDOWN,
+            UsageEvents.Event.DEVICE_STARTUP -> true
             else -> false
         }
     }
@@ -392,6 +404,14 @@ internal fun parseForegroundSessions(
             // PAUSE was recorded.
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
             UsageEvents.Event.DEVICE_SHUTDOWN -> closeSession(event.timeStamp)
+            // A startup while a session is still open means the device crashed or lost power
+            // without a shutdown/screen-off after openStart (Android back-dates DEVICE_SHUTDOWN
+            // on crashes to its last periodic save). Discard the indeterminate open session
+            // rather than crediting the powered-off interval to the pre-crash app.
+            UsageEvents.Event.DEVICE_STARTUP -> {
+                openPackage = null
+                resumedActivities.clear()
+            }
         }
     }
 

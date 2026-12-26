@@ -17,6 +17,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.threeten.bp.LocalDateTime
+import org.threeten.bp.OffsetDateTime
+import org.threeten.bp.ZoneId
+import org.threeten.bp.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -29,8 +33,10 @@ class NotifyWorkerExecutionTest {
     private class FakeBackend(
         private val setting: String,
         private val failIngest: Boolean = false,
+        private val startOfDay: String = "4",
     ) : NotifyBackend {
         val calls = mutableListOf<String>()
+        var queriedTimeperiod: String? = null
 
         override fun checkServer() {
             calls += "server"
@@ -38,11 +44,12 @@ class NotifyWorkerExecutionTest {
 
         override fun getSetting(key: String): String {
             calls += key
-            return if (key == "aw-notify") setting else "4"
+            return if (key == "aw-notify") setting else startOfDay
         }
 
         override fun androidQuery(timeperiod: String): String {
             calls += "query"
+            queriedTimeperiod = timeperiod
             return """[{"cat_events":[{"duration":120,"data":{"${'$'}category":["Work"]}}]}]"""
         }
 
@@ -52,7 +59,10 @@ class NotifyWorkerExecutionTest {
         }
     }
 
-    private fun runWorker(backend: FakeBackend): ListenableWorker.Result {
+    private fun runWorker(
+        backend: FakeBackend,
+        now: (ZoneId) -> ZonedDateTime = { ZonedDateTime.now(it) },
+    ): ListenableWorker.Result {
         val context = RuntimeEnvironment.getApplication()
         val executor = Executors.newSingleThreadExecutor()
         try {
@@ -62,7 +72,7 @@ class NotifyWorkerExecutionTest {
                         appContext: Context,
                         workerClassName: String,
                         workerParameters: WorkerParameters,
-                    ): ListenableWorker = NotifyWorker(appContext, workerParameters, backend)
+                    ): ListenableWorker = NotifyWorker(appContext, workerParameters, backend, now)
                 })
                 .build()
             return worker.doWork()
@@ -129,6 +139,38 @@ class NotifyWorkerExecutionTest {
         assertEquals(ListenableWorker.Result.success(), runWorker(backend))
         assertEquals(listOf("server", "aw-notify", "ingest", "startOfDay", "query"), backend.calls)
         assertEquals(1, notificationCount())
+    }
+
+    @Test
+    fun activityQueryAndDedupUsePreviousDayBeforeStartOfDay() {
+        val now = LocalDateTime.of(2026, 12, 3, 4, 15)
+        val frozenNow = { zone: ZoneId -> now.atZone(zone) }
+        val backend = FakeBackend(
+            """{"enabled":true,"alerts":[{"category":"Work","thresholds_minutes":[1]}]}""",
+            startOfDay = "\"04:30\"",
+        )
+        assertEquals(ListenableWorker.Result.success(), runWorker(backend, frozenNow))
+        val endpoints = org.json.JSONArray(backend.queriedTimeperiod!!).getString(0).split('/')
+        val zone = ZoneId.systemDefault()
+        assertEquals(
+            listOf(
+                now.minusDays(1).withMinute(30).atZone(zone).toOffsetDateTime(),
+                now.withMinute(30).atZone(zone).toOffsetDateTime(),
+            ),
+            endpoints.map { OffsetDateTime.parse(it) },
+        )
+        val prefs = RuntimeEnvironment.getApplication()
+            .getSharedPreferences("aw_notify_prefs", Context.MODE_PRIVATE)
+        val alert = CategoryAlert("Work", "Work", listOf(1))
+        assertEquals(mapOf("triggered_Work_${alertConfigHash(alert)}_2026-12-02" to 1), prefs.all)
+        assertEquals(1, notificationCount())
+
+        // Dismiss the first alert so an accidental re-post cannot hide behind its stable ID.
+        val manager = RuntimeEnvironment.getApplication()
+            .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancelAll()
+        assertEquals(ListenableWorker.Result.success(), runWorker(backend, frozenNow))
+        assertEquals(0, notificationCount())
     }
 
     @Test

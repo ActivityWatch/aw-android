@@ -239,7 +239,13 @@ class RustInterface(context: Context? = null) {
                 // Start server
                 Log.w(TAG, "Starting server on port ${ServerPort.value}...")
                 startServer(ServerPort.value)
+            } catch (e: UnsatisfiedLinkError) {
+                // startServer itself is another JNI call, on this separate
+                // executor. Keep a missing symbol from killing the process;
+                // sync's bounded readiness wait will report the failed startup.
+                Log.e(TAG, "Local server native entry point unavailable", e)
             } finally {
+                executor.shutdown()
                 // Reset unconditionally, including when startServer() throws
                 // (JNI/native failure): otherwise serverStarted stays true and
                 // startServerTask() never restarts the server until process death.
@@ -253,12 +259,17 @@ class RustInterface(context: Context? = null) {
         Log.w(TAG, "Server started")
     }
 
-    fun createBucketHelper(bucket_id: String, type: String, client: String = "aw-android") {
+    /** See [createBucketsHelper]. */
+    fun createBucketHelper(bucket_id: String, type: String, client: String = "aw-android"): Boolean =
         createBucketsHelper(mapOf(bucket_id to type), client)
-    }
 
-    /** Creates any of [buckets] (id to type) that don't exist yet, listing buckets once. */
-    fun createBucketsHelper(buckets: Map<String, String>, client: String = "aw-android") {
+    /**
+     * Creates any of [buckets] (id to type) that don't exist yet, listing buckets once.
+     *
+     * @return true when every bucket exists afterwards; false when the buckets couldn't be
+     *   listed or one couldn't be created, so a caller that needs them can retry.
+     */
+    fun createBucketsHelper(buckets: Map<String, String>, client: String = "aw-android"): Boolean {
         val context =
             appContext
                 ?: throw IllegalStateException(
@@ -269,8 +280,9 @@ class RustInterface(context: Context? = null) {
             getBucketsJSON().keys().asSequence().toSet()
         } catch (e: JSONException) {
             Log.e(TAG, "Not creating buckets ${buckets.keys}: ${e.message}")
-            return
+            return false
         }
+        var allExist = true
         for ((bucket_id, type) in buckets) {
             if (bucket_id in existing) {
                 Log.i(TAG, "Bucket with ID '$bucket_id', already existed. Not creating.")
@@ -280,8 +292,10 @@ class RustInterface(context: Context? = null) {
                         """{"id": "$bucket_id", "type": "$type", "hostname": "$hostname", "client": "$client"}"""
                     )
                 Log.w(TAG, msg)
+                if (writeErrorOf(msg) != null) allExist = false
             }
         }
+        return allExist
     }
 
     /**
@@ -338,11 +352,13 @@ class RustInterface(context: Context? = null) {
     fun getBucketsJSON(): JSONObject = parseBucketsJSON(getBuckets())
 
     /**
+     * @param limit Maximum number of events to return, or `-1` (default) for no limit.
+     *   Passing `0` binds SQLite `LIMIT 0` and always returns an empty array.
      * @throws JSONException when the datastore could not be read. The JNI reports that as
      *   `{"error": "..."}`, which is not an event list; it used to be swallowed into an
      *   empty array, making a failed read indistinguishable from a bucket with no events.
      */
-    fun getEventsJSON(bucket_id: String, limit: Int = 0): JSONArray =
+    fun getEventsJSON(bucket_id: String, limit: Int = -1): JSONArray =
         parseEventsJSON(getEvents(bucket_id, limit))
 
     fun getDeviceName(context: Context): String = deviceHostname(context)

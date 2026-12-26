@@ -80,6 +80,10 @@ class ServerPortTest {
             portField.setInt(null, workPort)
             assertEquals("http://127.0.0.1:$workPort", baseURL)
             assertEquals(
+                "http://127.0.0.1:$workPort/api/0/info",
+                syncServerInfoUrl().toString(),
+            )
+            assertEquals(
                 "http://127.0.0.1:$workPort/api/0/export",
                 resolveEmbeddedExportUrl("/api/0/export"),
             )

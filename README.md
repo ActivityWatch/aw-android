@@ -74,6 +74,21 @@ To build aw-webui you need a recent version of node/npm installed. You can then 
 
 Once both aw-server-rust and aw-webui is built, you can build the Android app as any other Android app using Android Studio.
 
+### Browser instrumentation
+
+CI runs the general instrumentation suite on API 29 AOSP and both
+`WebWatcherTest` methods on the API 36 Google APIs x86_64 image with stock Chrome.
+To reproduce the browser run after building the native libraries, connect only
+a **disposable** emulator (SDK package `system-images;android-36;google_apis;x86_64`)
+and run `make test-e2e-browser`. It changes Chrome startup flags and notification
+permission, the debug app and accessibility settings. Use a fresh AVD.
+
+The test serves HTML on device loopback and uses real Chrome, accessibility
+events and the Rust datastore. It checks recorded origins and titles and that
+unsubmitted text stays out of visits. Missing or disabled Chrome, skipped tests
+and missing JUnit results fail the dedicated run. The ordinary `make test-e2e`
+still discovers supported browsers on the connected device.
+
 ### Making a release
 
 Use the **Release** workflow to bump the version, commit it, and create the

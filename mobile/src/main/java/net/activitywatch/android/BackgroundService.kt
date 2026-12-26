@@ -11,10 +11,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,7 +63,9 @@ class BackgroundService : Service() {
     // onStartCommand can run more than once per launch (activity start plus a
     // sticky/boot restart). The migrations below are blocking datastore-worker
     // commands; queueing them twice doubled the startup stall in aw-android#261.
-    private var migrationsQueued = false
+    // Retry unfinished steps on a later start, but not on every rapid activity start
+    // when a persistent failure (e.g. overlapping legacy events) cannot make progress.
+    private val migrationRetry = StartupMigrationRetry()
 
     // Set in onDestroy. The server start runs on an IO coroutine that can outlive
     // the call to onStartCommand, so it re-checks this before opening the
@@ -157,7 +159,11 @@ class BackgroundService : Service() {
                     Log.i(TAG, "Service destroyed while the server start was waiting; skipping")
                     return@launch
                 }
-                migrateSanitizedSyncFolders()
+                migrateSyncFoldersBeforeServer(this@BackgroundService)
+                if (serviceDestroyed) {
+                    Log.i(TAG, "Service destroyed during sync-folder migration; skipping server start")
+                    return@launch
+                }
                 // Under the same lock as the migration so overlapping
                 // onStartCommand invocations and the deferred rewrite thread
                 // can never interleave with the server opening the database.
@@ -168,28 +174,37 @@ class BackgroundService : Service() {
         // Run hostname + legacy-bucket migrations off the main thread — both are blocking JNI.
         // Only mark as migrated on success so a retry is possible if the server wasn't ready yet.
         // Watcher-bucket migration must follow hostname migration so IDs are stable first.
-        val needsHostnameMigration = !prefs.hasMigratedHostname()
-        val needsWatcherBucketMigration = !prefs.hasMigratedWatcherAndroidBucketNames()
-        val needsNotifyOptInMigration = !prefs.hasMigratedNotifyOptIn()
-        if ((needsHostnameMigration || needsWatcherBucketMigration || needsNotifyOptInMigration) &&
-            !migrationsQueued) {
-            migrationsQueued = true
-            CoroutineScope(Dispatchers.IO).launch {
-                val ri = awaitRustInterface() ?: return@launch
-                if (needsHostnameMigration) {
-                    val hostname = ri.getDeviceName(this@BackgroundService)
-                    val result = ri.migrateHostname(hostname)
-                    Log.i(TAG, "Hostname migration result: $result")
-                    if (migrationSucceeded(result, "Migrated hostname for", "Hostname")) {
-                        prefs.setHostnameMigrated()
+        // Acquire before reading prefs so a finishing run's successes are visible.
+        if (migrationRetry.tryQueue(SystemClock.elapsedRealtime())) {
+            val needsHostnameMigration = !prefs.hasMigratedHostname()
+            val needsWatcherBucketMigration = !prefs.hasMigratedWatcherAndroidBucketNames()
+            val needsNotifyOptInMigration = !prefs.hasMigratedNotifyOptIn()
+            if (needsHostnameMigration || needsWatcherBucketMigration || needsNotifyOptInMigration) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val ri = awaitRustInterface() ?: return@launch
+                        if (needsHostnameMigration) {
+                            val hostname = ri.getDeviceName(this@BackgroundService)
+                            val result = ri.migrateHostname(hostname)
+                            Log.i(TAG, "Hostname migration result: $result")
+                            if (migrationSucceeded(result, "Migrated hostname for", "Hostname")) {
+                                prefs.setHostnameMigrated()
+                            }
+                        }
+                        if (needsWatcherBucketMigration) {
+                            migrateWatcherAndroidTestBuckets(prefs, ri)
+                        }
+                        if (needsNotifyOptInMigration) {
+                            migrateNotifyOptIn(prefs, ri)
+                        }
+                    } finally {
+                        // Success is recorded in prefs, so a retry reruns only the failed steps.
+                        // Without this, one failure kept NotifyWorker gated until the service was recreated.
+                        migrationRetry.finished(SystemClock.elapsedRealtime())
                     }
                 }
-                if (needsWatcherBucketMigration) {
-                    migrateWatcherAndroidTestBuckets(prefs, ri)
-                }
-                if (needsNotifyOptInMigration) {
-                    migrateNotifyOptIn(prefs, ri)
-                }
+            } else {
+                migrationRetry.finished(SystemClock.elapsedRealtime())
             }
         }
 
@@ -212,35 +227,6 @@ class BackgroundService : Service() {
         // A sticky recreation can occur while the app is backgrounded, where Android 12+
         // may reject foreground promotion. Only explicit, eligible callers restart us.
         return BACKGROUND_SERVICE_RESTART_MODE
-    }
-
-    /**
-     * Fold leftover sync folders named after legacy (unsanitized) hostnames into the
-     * current one. Bucket hostnames in sqlite.db are rewritten by [DatastoreStartup].
-     */
-    private fun migrateSanitizedSyncFolders() {
-        val current = deviceHostname(this)
-        val legacy = legacyDeviceHostnames(this)
-
-        val syncDir = existingAwSyncDirectory(this)
-        if (syncDir != null) {
-            val deviceId =
-                File(filesDir, "device_id").takeIf { it.isFile }?.readText()?.trim()?.takeIf {
-                    it.isNotEmpty()
-                }
-            val result =
-                SanitizedHostnameMigration.migrateSyncFolders(syncDir, current, legacy, deviceId)
-            if (result.moved > 0) {
-                Log.i(TAG, "Migrated ${result.moved} leftover sync-folder entries to '$current'")
-            }
-            if (result.failed > 0) {
-                Log.w(
-                    TAG,
-                    "${result.failed} sync-folder migration action(s) failed; " +
-                        "the next start retries",
-                )
-            }
-        }
     }
 
     private fun awaitRustInterface(): RustInterface? =
