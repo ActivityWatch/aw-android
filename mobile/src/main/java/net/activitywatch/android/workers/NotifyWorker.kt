@@ -50,12 +50,37 @@ internal data class CategoryAlert(
     val positive: Boolean = false
 )
 
-private val DEFAULT_ALERTS = listOf(
-    CategoryAlert(null,       "All",        listOf(60, 240, 480)),
-    CategoryAlert("Work",     "💼 Work",    listOf(60, 120, 240), positive = true),
+// Categories are the ones in the default categories of aw-webui and aw-server-rust.
+internal val DEFAULT_ALERTS = listOf(
+    CategoryAlert(null,                   "All",             listOf(60, 240, 480)),
+    CategoryAlert("Work",                 "💼 Work",         listOf(60, 120, 240), positive = true),
+    CategoryAlert("Media > Social Media", "🐦 Social Media", listOf(15, 60)),
+    CategoryAlert("Media > Video",        "📺 Video",        listOf(30, 60)),
+)
+
+// Earlier defaults. No default category has these names, so they only fire for
+// people who made their own "Twitter" or "YouTube" category.
+private val OWN_CATEGORY_ALERTS = listOf(
     CategoryAlert("Twitter",  "🐦 Twitter", listOf(15, 60)),
     CategoryAlert("YouTube",  "📺 YouTube", listOf(30, 60)),
 )
+
+// What fires while the user has not configured alerts of their own.
+private val BUILT_IN_ALERTS = DEFAULT_ALERTS + OWN_CATEGORY_ALERTS
+
+// Writes every built-in alert, including the ones for people's own categories: once
+// this list is stored, only the alerts in it fire.
+private fun defaultAlertsJson(): JSONArray = JSONArray().apply {
+    for (alert in BUILT_IN_ALERTS) {
+        put(
+            JSONObject()
+                .put("category", alert.category ?: "All")
+                .put("label", alert.label)
+                .put("thresholds_minutes", JSONArray(alert.thresholdMinutes))
+                .put("positive", alert.positive)
+        )
+    }
+}
 
 internal fun parseAlerts(json: String): List<CategoryAlert> = parseAlertArray(JSONArray(json), legacy = true)
 
@@ -86,7 +111,7 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
     val value = json.trim()
     // Missing settings retain pre-migration behavior until
     // [notifyOptInMigrationValue] has written an explicit flag.
-    if (value.isEmpty() || value == "null") return DEFAULT_ALERTS
+    if (value.isEmpty() || value == "null") return BUILT_IN_ALERTS
 
     return try {
         if (value.startsWith("[")) {
@@ -98,7 +123,7 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
             if (config.has("enabled") && config.opt("enabled") != true) return emptyList()
             // Like aw-notify-rs, an enabled config without an alerts key uses the
             // defaults. This is what the opt-in migration writes for upgrades.
-            if (config.opt("enabled") == true && !config.has("alerts")) return DEFAULT_ALERTS
+            if (config.opt("enabled") == true && !config.has("alerts")) return BUILT_IN_ALERTS
             parseAlertArray(config.getJSONArray("alerts"), legacy = false)
         }
     } catch (e: Exception) {
@@ -110,16 +135,20 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
  * The `aw-notify` setting to store once for the opt-in migration
  * (ActivityWatch/activitywatch#1435), or null when nothing should be written.
  *
- * A missing setting becomes an explicit flag: upgraded installs keep their
- * default-on alerts, fresh installs start disabled. An object with `alerts` but
- * without `enabled` predates the flag and was being honored, so it is marked
+ * A missing setting becomes an explicit flag with the canonical default `alerts`
+ * array (required by aw-webui's `parseAwNotifyConfig`): upgraded installs keep
+ * their default-on alerts, fresh installs start disabled. An object with `alerts`
+ * but without `enabled` predates the flag and was being honored, so it is marked
  * enabled. Objects without `alerts` previously failed closed and stay untouched,
  * as do explicit flags, legacy arrays, and malformed values.
  */
 internal fun notifyOptInMigrationValue(current: String, isUpgrade: Boolean): String? {
     val value = current.trim()
     if (value.isEmpty() || value == "null") {
-        return JSONObject().put("enabled", isUpgrade).toString()
+        return JSONObject()
+            .put("enabled", isUpgrade)
+            .put("alerts", defaultAlertsJson())
+            .toString()
     }
     if (!value.startsWith("{")) return null
     val config = try {
@@ -182,23 +211,20 @@ internal fun alertConfigHash(alert: CategoryAlert): Int =
     (alert.thresholdMinutes.toString() + alert.positive.toString())
         .hashCode().and(0x3FFFFFFF)
 
+// Separator between category levels in alert keys, matching desktop aw-notify-rs.
+internal const val CATEGORY_PATH_SEPARATOR = " > "
+
 /**
  * Parse category durations from the androidQuery response.
  *
- * Groups by `$category[0]` (top-level only). This is intentional, not a leftover
- * of the widget grouping that #231 briefly changed to full-path.
+ * Aggregates over every level of the category path, like desktop aw-notify-rs
+ * (`CategoryAggregation::AllLevels`): an event in `["Work", "Programming"]` adds
+ * its duration to both `"Work"` and `"Work > Programming"`. Alert keys
+ * ([CategoryAlert.category]) are matched against these paths, so a top-level
+ * `"Work"` alert still includes every Work subcategory (as [DEFAULT_ALERTS]
+ * expect), and a `"Work > Programming"` alert covers only that subtree.
  *
- * Alert keys ([CategoryAlert.category]) are top-level names like `"Work"` /
- * `"YouTube"` — the same shape as [DEFAULT_ALERTS] and as desktop aw-notify's
- * AllLevels *parent* key. A "Work" alert means "notify me after 2h of Work",
- * which must include Work > Coding, Work > Planning, etc. Matching on the
- * full path would silently stop those default alerts from firing.
- *
- * Nested-path alerts (`"Work > Programming"`) are not supported on Android;
- * desktop aw-notify AllLevels aggregation would be needed for that. Don't
- * "fix" this to match the widget's full-path experiment in #231.
- *
- * See ActivityWatch/aw-android#231 (widget grouping) and #142.
+ * See ActivityWatch/aw-android#472 (subcategory alerts), #231 and #142.
  */
 internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
     val categories = mutableMapOf<String?, Double>()
@@ -218,8 +244,11 @@ internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
             val categoryArray = data.optJSONArray("\$category")
             if (categoryArray == null || categoryArray.length() == 0) continue
 
-            val topLevel = categoryArray.optString(0, "Uncategorized")
-            categories[topLevel] = (categories[topLevel] ?: 0.0) + duration
+            val path = (0 until categoryArray.length()).map { categoryArray.optString(it) }
+            for (depth in 1..path.size) {
+                val key = path.subList(0, depth).joinToString(CATEGORY_PATH_SEPARATOR)
+                categories[key] = (categories[key] ?: 0.0) + duration
+            }
             totalDuration += duration
         }
     } catch (e: Exception) {
@@ -325,7 +354,7 @@ class NotifyWorker internal constructor(
     private fun checkAndNotify(
         categorySeconds: Map<String?, Double>,
         logicalDate: LocalDate,
-        alerts: List<CategoryAlert> = DEFAULT_ALERTS,
+        alerts: List<CategoryAlert>,
     ) {
         ensureNotificationChannel()
 

@@ -181,7 +181,8 @@ class SessionEventWatcher(val context: Context) {
         // This prevents merging behavior and treats each session as a separate event
         ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
 
-        Log.d(TAG, "Inserted session event for ${session.appName}: ${SessionUtils.formatDuration(session.durationMs)} (${session.startTime} - ${session.endTime})")
+        // Off by default, also in release builds: the system log ends up in bug reports.
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Inserted session event for ${session.appName}: ${SessionUtils.formatDuration(session.durationMs)} (${session.startTime} - ${session.endTime})")
     }
 
     /**
@@ -206,7 +207,7 @@ class SessionEventWatcher(val context: Context) {
         ri.createBucketHelper(SESSION_BUCKET_ID, "currentwindow")
         insertSessionAsEvent(session)
 
-        Log.d(TAG, "Inserted individual session event for $appName: ${SessionUtils.formatDuration(durationMs)}")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Inserted individual session event for $appName: ${SessionUtils.formatDuration(durationMs)}")
     }
 
     /**

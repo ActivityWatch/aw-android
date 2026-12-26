@@ -102,7 +102,13 @@ class SessionParser(private val context: Context) {
         storedSessionStart: Long? = null,
     ): IngestBatch {
         val currentTime = System.currentTimeMillis()
-        val usageEvents = usageStatsManager.queryEvents(minOf(sessionsSince, unlocksSince), currentTime)
+        // Also read just before [sessionsSince]: a PAUSE there explains a later STOPPED.
+        val lifecycleSince = maxOf(0L, sessionsSince - LIFECYCLE_LOOKBACK)
+        val usageEvents = usageStatsManager.queryEvents(minOf(lifecycleSince, unlocksSince), currentTime)
+        if (usageEvents == null) {
+            Log.w(TAG, "queryEvents returned null (user locked or usage stats unavailable); skipping batch")
+            return IngestBatch(emptyList(), emptyList())
+        }
         val rawEvents = mutableListOf<UsageEvent>()
         val unlockTimestamps = mutableListOf<Long>()
 
@@ -111,7 +117,7 @@ class SessionParser(private val context: Context) {
             usageEvents.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
                 if (event.timeStamp >= unlocksSince) unlockTimestamps.add(event.timeStamp)
-            } else if (isRelevantEvent(event) && event.timeStamp >= sessionsSince) {
+            } else if (isRelevantEvent(event) && event.timeStamp >= lifecycleSince) {
                 rawEvents.add(
                     UsageEvent(
                         eventType = event.eventType,
@@ -128,7 +134,8 @@ class SessionParser(private val context: Context) {
         return IngestBatch(
             sessions = parseEventsIntoSessions(
                 rawEvents.sortedBy { it.timeStamp }, currentTime,
-                openSessionEnd = currentTime, storedSessionStart = storedSessionStart
+                openSessionEnd = currentTime, storedSessionStart = storedSessionStart,
+                sessionsSince = sessionsSince
             ),
             unlockTimestamps = unlockTimestamps.sorted()
         )
@@ -138,7 +145,10 @@ class SessionParser(private val context: Context) {
      * Parse unlock (KEYGUARD_HIDDEN) events for a period starting from a timestamp
      */
     fun parseUnlockEventsForPeriod(startTimestamp: Long, endTimestamp: Long): List<Long> {
-        val usageEvents = usageStatsManager.queryEvents(startTimestamp, endTimestamp)
+        val usageEvents = usageStatsManager.queryEvents(startTimestamp, endTimestamp) ?: run {
+            Log.w(TAG, "queryEvents returned null while reading unlock events")
+            return emptyList()
+        }
         val unlockTimestamps = mutableListOf<Long>()
 
         while (usageEvents.hasNextEvent()) {
@@ -163,7 +173,11 @@ class SessionParser(private val context: Context) {
     /**
      * Extract raw events from UsageEvents iterator
      */
-    private fun extractRawEvents(usageEvents: UsageEvents): List<UsageEvent> {
+    private fun extractRawEvents(usageEvents: UsageEvents?): List<UsageEvent> {
+        if (usageEvents == null) {
+            Log.w(TAG, "queryEvents returned null (user locked or usage stats unavailable)")
+            return emptyList()
+        }
         val events = mutableListOf<UsageEvent>()
 
         while (usageEvents.hasNextEvent()) {
@@ -193,8 +207,10 @@ class SessionParser(private val context: Context) {
         return when (event.eventType) {
             UsageEvents.Event.ACTIVITY_RESUMED, // Also covers MOVE_TO_FOREGROUND (same value)
             UsageEvents.Event.ACTIVITY_PAUSED, // Also covers MOVE_TO_BACKGROUND (same value)
+            UsageEvents.Event.ACTIVITY_STOPPED,
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-            UsageEvents.Event.DEVICE_SHUTDOWN -> true
+            UsageEvents.Event.DEVICE_SHUTDOWN,
+            UsageEvents.Event.DEVICE_STARTUP -> true
             else -> false
         }
     }
@@ -203,12 +219,15 @@ class SessionParser(private val context: Context) {
         events: List<UsageEvent>,
         periodEnd: Long,
         openSessionEnd: Long? = null,
-        storedSessionStart: Long? = null
+        storedSessionStart: Long? = null,
+        sessionsSince: Long = 0L
     ): List<AppSession> {
         // One PackageManager binder call per app rather than per session.
         val appNames = HashMap<String, String>()
         Log.d(TAG, "Parsing ${events.size} events into sessions (foreground state machine)")
-        val sessions = parseForegroundSessions(events, openSessionEnd, storedSessionStart) { pkg ->
+        val sessions = parseForegroundSessions(
+            events, openSessionEnd, storedSessionStart, sessionsSince
+        ) { pkg ->
             appNames.getOrPut(pkg) { SessionUtils.getAppName(context, pkg) }
         }
         Log.d(TAG, "Created ${sessions.size} sessions")
@@ -288,6 +307,11 @@ class SessionParser(private val context: Context) {
 // lower cap silently dropped genuine long sessions such as navigation or video.
 internal const val MAX_REASONABLE_SESSION_DURATION = 24 * 60 * 60 * 1000L
 internal const val MIN_SESSION_DURATION = 1000L // 1 second minimum
+// Android stops the previous activity at most 10 s (its idle timeout) after the next one
+// resumes; the extra second covers delivery of the callback.
+internal const val STALE_STOP_WINDOW = 11_000L
+// How far before the first session incremental ingest reads lifecycle events.
+internal const val LIFECYCLE_LOOKBACK = 60_000L
 
 /**
  * Parse events into app sessions using a sequential foreground state machine.
@@ -307,11 +331,15 @@ internal const val MIN_SESSION_DURATION = 1000L // 1 second minimum
  * [storedSessionStart] is the start of the session already stored (possibly while it was
  * still open). That session is capped at the maximum duration instead of being dropped:
  * dropping it would leave its earlier, shorter stored value in place for good.
+ *
+ * Events before [sessionsSince] never open or close a session. They are only the context
+ * [withoutStaleStops] needs.
  */
 internal fun parseForegroundSessions(
     events: List<UsageEvent>,
     openSessionEnd: Long? = null,
     storedSessionStart: Long? = null,
+    sessionsSince: Long = 0L,
     appName: (packageName: String) -> String,
 ): List<AppSession> {
     val sessions = mutableListOf<AppSession>()
@@ -328,10 +356,13 @@ internal fun parseForegroundSessions(
     // activity) share an entry, so the first one's PAUSE ends the session. That is
     // the same as before this set existed. If an activity's PAUSE never arrives,
     // its stale entry keeps the session open only until another app resumes or the
-    // screen turns off, which still close it unconditionally. ACTIVITY_STOPPED is
-    // deliberately not used to clear entries. Android stops the old activity after
-    // the new one resumes, so a STOPPED for an older instance of a class would
-    // close a session that a newer instance of the same class has just opened.
+    // screen turns off, which still close it unconditionally.
+    //
+    // ACTIVITY_STOPPED clears entries the same way PAUSED does. Work-profile
+    // UsageEvents on Android 15 often record only STOPPED when an app is closed or
+    // left for a personal-profile app (ActivityWatch/aw-android#475, 2026-12-20
+    // export), so ignoring it extended the session to the next resume or screen-off.
+    // A STOPPED left over from an older instance is removed first, by [withoutStaleStops].
     val resumedActivities = mutableSetOf<String>()
 
     fun closeSession(sessionEnd: Long) {
@@ -357,7 +388,8 @@ internal fun parseForegroundSessions(
         }
     }
 
-    for (event in events) {
+    for (event in withoutStaleStops(events)) {
+        if (event.timeStamp < sessionsSince) continue
         when (event.eventType) {
             UsageEvents.Event.ACTIVITY_RESUMED -> {
                 // Same app re-resumed without an intervening PAUSE: keep the original session
@@ -373,9 +405,10 @@ internal fun parseForegroundSessions(
                 openStart = event.timeStamp
                 resumedActivities.add(event.className)
             }
-            UsageEvents.Event.ACTIVITY_PAUSED -> {
-                // Only the currently-foreground app's PAUSE ends the session; stale/out-of-order
-                // PAUSEs for other apps are ignored.
+            UsageEvents.Event.ACTIVITY_PAUSED,
+            UsageEvents.Event.ACTIVITY_STOPPED -> {
+                // Only the currently-foreground app's PAUSE/STOPPED ends the session;
+                // stale/out-of-order events for other apps are ignored.
                 if (openPackage == event.packageName) {
                     resumedActivities.remove(event.className)
                     if (resumedActivities.isEmpty()) closeSession(event.timeStamp)
@@ -385,6 +418,14 @@ internal fun parseForegroundSessions(
             // PAUSE was recorded.
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
             UsageEvents.Event.DEVICE_SHUTDOWN -> closeSession(event.timeStamp)
+            // A startup while a session is still open means the device crashed or lost power
+            // without a shutdown/screen-off after openStart (Android back-dates DEVICE_SHUTDOWN
+            // on crashes to its last periodic save). Discard the indeterminate open session
+            // rather than crediting the powered-off interval to the pre-crash app.
+            UsageEvents.Event.DEVICE_STARTUP -> {
+                openPackage = null
+                resumedActivities.clear()
+            }
         }
     }
 
@@ -393,4 +434,70 @@ internal fun parseForegroundSessions(
     }
 
     return sessions
+}
+
+/**
+ * Removes each STOPPED that belongs to an older instance of an activity. Android orders a
+ * relaunch as old PAUSE, new RESUME, old STOPPED, and events identify activities only by
+ * class, so that late STOPPED would otherwise end the new instance's session.
+ *
+ * It sees the whole list, including the lookback before the first session, so an ingest
+ * replay and a full parse agree.
+ */
+private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
+    // Activities of [frontPackage] that have resumed and not yet paused or stopped.
+    var frontPackage = ""
+    val resumed = mutableSetOf<String>()
+    // When each activity last paused, while that pause still lacks its STOPPED.
+    val pausedAt = mutableMapOf<Pair<String, String>, Long>()
+    // STOPPEDs that older instances still owe, and until when they can arrive.
+    val owedStops = mutableMapOf<Pair<String, String>, Int>()
+    val owedUntil = mutableMapOf<Pair<String, String>, Long>()
+
+    return events.filter { event ->
+        val activity = event.packageName to event.className
+        val stopOwed = event.timeStamp <= (owedUntil[activity] ?: Long.MIN_VALUE)
+        when (event.eventType) {
+            UsageEvents.Event.ACTIVITY_RESUMED -> {
+                if (event.packageName != frontPackage) {
+                    frontPackage = event.packageName
+                    resumed.clear()
+                }
+                val alreadyResumed = !resumed.add(event.className)
+                // An older instance pauses just before the new one resumes. An earlier
+                // pause is this activity's own history, not a second instance.
+                val justPaused = pausedAt.remove(activity)
+                    ?.let { event.timeStamp - it <= STALE_STOP_WINDOW } == true
+                if (justPaused || alreadyResumed) {
+                    val carried = if (stopOwed) owedStops[activity] ?: 0 else 0
+                    owedStops[activity] = carried + 1
+                    owedUntil[activity] = event.timeStamp + STALE_STOP_WINDOW
+                }
+                true
+            }
+            UsageEvents.Event.ACTIVITY_PAUSED -> {
+                pausedAt[activity] = event.timeStamp
+                if (event.packageName == frontPackage) resumed.remove(event.className)
+                true
+            }
+            UsageEvents.Event.ACTIVITY_STOPPED -> {
+                val owed = owedStops[activity] ?: 0
+                val stale = stopOwed && owed > 0
+                if (stale) {
+                    owedStops[activity] = owed - 1
+                } else {
+                    pausedAt.remove(activity)
+                    if (event.packageName == frontPackage) resumed.remove(event.className)
+                }
+                !stale
+            }
+            UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+            UsageEvents.Event.DEVICE_SHUTDOWN,
+            UsageEvents.Event.DEVICE_STARTUP -> {
+                resumed.clear()
+                true
+            }
+            else -> true
+        }
+    }
 }

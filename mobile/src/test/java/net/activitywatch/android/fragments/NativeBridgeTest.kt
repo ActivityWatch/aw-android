@@ -83,13 +83,19 @@ class NativeBridgeTest {
 
     @Test
     fun capabilitiesListEveryNativeAction() {
-        val json = JSONObject(nativeCapabilitiesMessage())
+        val json = JSONObject(nativeCapabilitiesMessage(loggingPaused = false))
         assertEquals("capabilities", json.getString("type"))
         assertEquals(NATIVE_BRIDGE_VERSION, json.getInt("version"))
-        val actions = json.getJSONArray("actions")
+        fun actions(message: JSONObject) = message.getJSONArray("actions").let { array ->
+            (0 until array.length()).map { array.getString(it) }
+        }
         assertEquals(
-            listOf("sync-settings", "auth-settings", "open-in-browser"),
-            (0 until actions.length()).map { actions.getString(it) },
+            listOf("sync-settings", "auth-settings", "open-in-browser", "pause-logging"),
+            actions(json),
+        )
+        assertEquals(
+            listOf("sync-settings", "auth-settings", "open-in-browser", "resume-logging"),
+            actions(JSONObject(nativeCapabilitiesMessage(loggingPaused = true))),
         )
         assertEquals("close-menu", JSONObject(nativeCloseMenuMessage()).getString("type"))
     }

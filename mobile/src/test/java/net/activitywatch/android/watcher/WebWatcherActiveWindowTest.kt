@@ -90,4 +90,24 @@ class WebWatcherActiveWindowTest {
         assertEquals(1, writer.submitted)
         assertNull(tracker().currentBrowser)
     }
+
+    @Test
+    fun `windows changed on lockscreen still ends visit after an earlier windows changed event`() {
+        tracker().handleUrl("example.org", "com.android.chrome")
+        field("lastWindowId").set(service, 10)
+        activeWindow("com.android.chrome")
+
+        // Transient overlay/keyboard window change while browser remains active: windowId is -1.
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+        assertEquals(0, writer.submitted)
+        assertEquals(10, field("lastWindowId").get(service))
+
+        // Screen locks: systemui's own state event is ignored, leaving TYPE_WINDOWS_CHANGED
+        // (still windowId == -1) to observe that the active window is now systemui.
+        activeWindow("com.android.systemui")
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+
+        assertEquals(1, writer.submitted)
+        assertNull(tracker().currentBrowser)
+    }
 }

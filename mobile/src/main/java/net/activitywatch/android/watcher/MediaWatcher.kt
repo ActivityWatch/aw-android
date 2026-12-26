@@ -57,12 +57,48 @@ class MediaWatcher : NotificationListenerService() {
     // Only touched on handlerThread: callbacks, polling, the session scan and the final
     // writes all run there, so writes never block the service's main thread.
     private val segments = MediaPlaybackSegments<MediaSession.Token> { start, durationSeconds, data ->
-        ri?.insertEvent(BUCKET_ID, start, durationSeconds, data)
+        // A pause may arrive while metadata/package lookup is running on this thread.
+        if (!collectionPrefs.isLiveCollectionPaused() && collectionGeneration == collectionPrefs.liveCollectionGeneration()) {
+            ri?.insertEvent(BUCKET_ID, start, durationSeconds, data)
+        }
     }
 
-    // Handler thread only. False between teardown and the next session scan, so a callback
-    // or poll already queued when the listener disconnected can't reopen a segment.
-    private var connected = false
+    // Written on the main thread (disconnect) and the handler thread (register, teardown);
+    // read on the handler thread, so callbacks and polls queued around a disconnect return
+    // early instead of reopening a segment.
+    @Volatile private var connected = false
+    @Volatile private var listenerAttached = false
+    // Handler thread only. Set only when the native library can't be loaded, which retrying
+    // won't fix; a datastore error while creating the bucket is retried on the next poll.
+    private var initFailed = false
+    private val collectionPrefs by lazy { net.activitywatch.android.AWPreferences(this) }
+    private var collectionGeneration = 0L
+
+    // Handler thread only. Persisted generation catches quick pause/resume even if
+    // teardown cancels the preference listener's posted reset.
+    private fun canCollect(): Boolean {
+        val generation = collectionPrefs.liveCollectionGeneration()
+        if (generation != collectionGeneration) {
+            segments.clear()
+            collectionGeneration = generation
+            // A callback carries the generation in which Android queued its payload.
+            // Replace registrations at the boundary; already queued old callbacks can
+            // only request a fresh sample, never submit their historical payloads.
+            for ((token, controller) in activeControllers) {
+                activeCallbacks.remove(token)?.let { controller.unregisterCallback(it) }
+                val callback = createMediaCallback(controller)
+                controller.registerCallback(callback, handler)
+                activeCallbacks[token] = callback
+            }
+        }
+        return !collectionPrefs.isLiveCollectionPaused()
+    }
+
+    private val pauseListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == net.activitywatch.android.AWPreferences.LIVE_COLLECTION_PAUSED) {
+            handler?.post { canCollect() }
+        }
+    }
 
     // Polling mechanism to prevent 60-second cutoffs
     private var handler: android.os.Handler? = null
@@ -73,25 +109,21 @@ class MediaWatcher : NotificationListenerService() {
         super.onCreate()
         Log.i(TAG, "MediaWatcher created")
         handler = android.os.Handler(handlerThread.looper)
+        collectionPrefs.registerListener(pauseListener)
 
         // RustInterface construction and createBucketHelper() can block for seconds, especially at
         // boot. Run them on the handlerThread so they never block the NotificationListenerService
         // main thread. This is posted before the polling runnable and per-session callbacks (all
         // on the same looper), so ri is initialized before the first poll; any event arriving
         // earlier is dropped by the ri?. null-safe calls.
-        handler?.post {
-            try {
-                val r = RustInterface(applicationContext)
-                r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)
-                ri = r
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize media bucket", e)
-            }
-        }
+        handler?.post { ensureInitialized() }
 
         val localRunnable = object : Runnable {
             override fun run() {
+                if (!connected) return
+                ensureInitialized()
                 pollActiveSessions()
+                // If disconnect() lands while this runs, the teardown it posts removes this.
                 handler?.postDelayed(this, POLL_INTERVAL_MS)
             }
         }
@@ -99,11 +131,38 @@ class MediaWatcher : NotificationListenerService() {
         sessionManager = getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager
     }
 
+    // Handler thread only. Idempotent, and called again on connect and on every poll, so a
+    // disconnect() that drops onCreate's init post, or a datastore that isn't ready yet at
+    // boot, doesn't leave ri null for the rest of the process.
+    private fun ensureInitialized() {
+        if (ri != null || initFailed) return
+        try {
+            val r = RustInterface(applicationContext)
+            // Only once the bucket exists: writes to a missing bucket fail, and a set ri
+            // would stop the retries.
+            if (r.createBucketHelper(BUCKET_ID, BUCKET_TYPE)) {
+                ri = r
+            } else {
+                Log.w(TAG, "Media bucket not created yet; will retry")
+            }
+        } catch (e: LinkageError) {
+            // System.loadLibrary throws UnsatisfiedLinkError (an Error, not Exception).
+            initFailed = true
+            Log.e(TAG, "Failed to load native library; media tracking disabled", e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize media bucket; will retry", e)
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.i(TAG, "MediaWatcher listener connected")
-        handler?.post { registerActiveSessionListener() }
-        pollingRunnable?.let { handler?.postDelayed(it, POLL_INTERVAL_MS) }
+        listenerAttached = true
+        handler?.post {
+            if (!listenerAttached) return@post
+            ensureInitialized()
+            registerActiveSessionListener()
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -115,6 +174,7 @@ class MediaWatcher : NotificationListenerService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "MediaWatcher destroyed")
+        collectionPrefs.unregisterListener(pauseListener)
         disconnect()
         // quitSafely still runs the teardown disconnect() just posted.
         handlerThread.quitSafely()
@@ -135,8 +195,18 @@ class MediaWatcher : NotificationListenerService() {
      */
     private fun registerActiveSessionListener() {
         connected = true
+        // Scheduled here, on the handler thread, rather than in onListenerConnected: a teardown
+        // still queued from a previous disconnect runs first and cancels the old poll, so it
+        // can't also cancel this connection's.
+        pollingRunnable?.let {
+            handler?.removeCallbacks(it)
+            handler?.postDelayed(it, POLL_INTERVAL_MS)
+        }
         val componentName = ComponentName(this, MediaWatcher::class.java)
         try {
+            activeSessionsListener?.let { existing ->
+                sessionManager?.removeOnActiveSessionsChangedListener(existing)
+            }
             val listener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
                 onActiveSessionsChanged(controllers)
             }
@@ -159,6 +229,7 @@ class MediaWatcher : NotificationListenerService() {
      */
     private fun onActiveSessionsChanged(controllers: List<MediaController>?) {
         if (controllers == null || !connected) return
+        canCollect()
 
         val currentTokens = controllers.map { it.sessionToken }.toSet()
 
@@ -187,12 +258,7 @@ class MediaWatcher : NotificationListenerService() {
                 activeCallbacks[token] = callback
                 Log.i(TAG, "Registered callback for ${controller.packageName}")
 
-                // Send initial state if already playing
-                val state = controller.playbackState
-                val metadata = controller.metadata
-                if (state != null && metadata != null) {
-                    handlePlaybackChange(controller, state, metadata)
-                }
+                readPlayback(controller)
             }
         }
     }
@@ -201,29 +267,39 @@ class MediaWatcher : NotificationListenerService() {
      * Create a MediaController.Callback that logs playback state changes.
      */
     private fun createMediaCallback(controller: MediaController): MediaController.Callback {
+        val generation = collectionPrefs.liveCollectionGeneration()
         return object : MediaController.Callback() {
+            private fun acceptsPayload(): Boolean {
+                if (generation != collectionPrefs.liveCollectionGeneration()) {
+                    readPlayback(controller)
+                    return false
+                }
+                return connected && canCollect() && isCurrentObservation(generation)
+            }
+
             override fun onPlaybackStateChanged(state: PlaybackState?) {
-                if (state == null) return
+                if (!acceptsPayload() || state == null) return
                 val metadata = controller.metadata
+                if (!isCurrentObservation(generation)) return
                 if (metadata == null) {
-                    // Some players clear metadata when they pause or stop. Nothing can be
-                    // logged without it, but playback has still ended.
                     if (state.state != PlaybackState.STATE_PLAYING) {
                         segments.end(controller.sessionToken, Instant.now())
                     }
                     return
                 }
-                handlePlaybackChange(controller, state, metadata)
+                handlePlaybackChange(controller, state, metadata, generation)
             }
 
             override fun onMetadataChanged(metadata: MediaMetadata?) {
+                if (!acceptsPayload() || metadata == null) return
                 val state = controller.playbackState ?: return
-                if (metadata != null) {
-                    handlePlaybackChange(controller, state, metadata)
+                if (isCurrentObservation(generation)) {
+                    handlePlaybackChange(controller, state, metadata, generation)
                 }
             }
 
             override fun onSessionDestroyed() {
+                canCollect()
                 val token = controller.sessionToken
                 activeControllers.remove(token)
                 activeCallbacks.remove(token)?.let { controller.unregisterCallback(it) }
@@ -233,15 +309,44 @@ class MediaWatcher : NotificationListenerService() {
         }
     }
 
+    // Capture the generation BEFORE any controller read (Binder calls can block).
+    // All acquisition paths use this boundary, including initial registration and callbacks.
+    private fun readPlayback(controller: MediaController, onlyPlaying: Boolean = false) {
+        if (!connected || !canCollect()) return
+        val generation = collectionGeneration
+        val state = controller.playbackState ?: return
+        val metadata = controller.metadata
+        if (!isCurrentObservation(generation)) return
+        if (metadata == null) {
+            // Some players clear metadata when playback ends.
+            if (state.state != PlaybackState.STATE_PLAYING) {
+                segments.end(controller.sessionToken, Instant.now())
+            }
+            return
+        }
+        if (!onlyPlaying || state.state == PlaybackState.STATE_PLAYING) {
+            handlePlaybackChange(controller, state, metadata, generation)
+        }
+    }
+
+    private fun isCurrentObservation(generation: Long): Boolean {
+        if (generation != collectionPrefs.liveCollectionGeneration() || collectionPrefs.isLiveCollectionPaused()) {
+            canCollect()
+            return false
+        }
+        return true
+    }
+
     /**
      * Process a playback state or metadata change and send an event.
      */
     private fun handlePlaybackChange(
         controller: MediaController,
         state: PlaybackState,
-        metadata: MediaMetadata
+        metadata: MediaMetadata,
+        generation: Long
     ) {
-        if (!connected) return
+        if (!connected || !isCurrentObservation(generation)) return
         val packageName = controller.packageName ?: return
         val token = controller.sessionToken
 
@@ -292,6 +397,8 @@ class MediaWatcher : NotificationListenerService() {
 
         // Everything written to the event, so a segment never outlives the data it records.
         val eventKey = "$packageName|$title|$artist|$album|$playbackState"
+        // Don't admit metadata read before a pause into a fresh post-resume segment.
+        if (!isCurrentObservation(generation)) return
         val changed = segments.observe(token, eventKey, data, playbackState == "playing", Instant.now())
         // Titles and artists are private listening history: log them only when enabled with
         //   adb shell setprop log.tag.MediaWatcher DEBUG
@@ -301,18 +408,17 @@ class MediaWatcher : NotificationListenerService() {
     }
 
     private fun pollActiveSessions() {
+        if (!canCollect()) return
         for (controller in activeControllers.values) {
-            val state = controller.playbackState
-            val metadata = controller.metadata
-            if (state != null && state.state == PlaybackState.STATE_PLAYING && metadata != null) {
-                handlePlaybackChange(controller, state, metadata)
-            }
+            readPlayback(controller, onlyPlaying = true)
         }
     }
 
     // Called on the main thread. Teardown runs on the handler thread, after any session scan
     // already running there, so a scan can never register callbacks after it.
     private fun disconnect() {
+        listenerAttached = false
+        connected = false
         // Drops queued polls, callbacks and a session scan that hasn't started yet.
         handler?.removeCallbacksAndMessages(null)
         val now = Instant.now()
@@ -322,6 +428,7 @@ class MediaWatcher : NotificationListenerService() {
     // Handler thread only. Ends at [disconnectedAt] whatever is still playing.
     private fun unregisterAllCallbacks(disconnectedAt: Instant) {
         connected = false
+        pollingRunnable?.let { handler?.removeCallbacks(it) }
         // Remove the active sessions listener to prevent leaks
         activeSessionsListener?.let { listener ->
             sessionManager?.removeOnActiveSessionsChangedListener(listener)
@@ -334,6 +441,6 @@ class MediaWatcher : NotificationListenerService() {
         }
         activeControllers.clear()
         activeCallbacks.clear()
-        segments.endAll(disconnectedAt)
+        if (canCollect()) segments.endAll(disconnectedAt)
     }
 }
