@@ -293,8 +293,10 @@ class MediaWatcher : NotificationListenerService() {
         // Everything written to the event, so a segment never outlives the data it records.
         val eventKey = "$packageName|$title|$artist|$album|$playbackState"
         val changed = segments.observe(token, eventKey, data, playbackState == "playing", Instant.now())
-        if (changed) {
-            Log.i(TAG, "Media event: $playbackState — $artist - $title ($appName)")
+        // Titles and artists are private listening history: log them only when enabled with
+        //   adb shell setprop log.tag.MediaWatcher DEBUG
+        if (changed && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Media event: $playbackState — $artist - $title ($appName)")
         }
     }
 

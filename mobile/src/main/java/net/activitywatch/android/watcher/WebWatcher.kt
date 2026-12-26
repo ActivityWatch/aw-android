@@ -81,6 +81,8 @@ class WebWatcher : AccessibilityService() {
 
     @Volatile private var ri : RustInterface? = null
     private var lastWindowId: Int? = null
+    // Overlay window (keyboard, popup) already found not to take focus from the browser.
+    private var toleratedOverlayWindowId: Int? = null
     private val sessionTracker = BrowserSessionTracker()
     private val titleGate = TitleLookupGate()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -88,6 +90,13 @@ class WebWatcher : AccessibilityService() {
     private class TitleFollowUp(val browser: String, val dueAt: Long, val runnable: Runnable)
     private var titleFollowUp: TitleFollowUp? = null
     private var probeFollowUp: TitleFollowUp? = null
+    // Writes long visits in segments while they are open (aw-android#429).
+    private var checkpointPending = false
+    private val checkpointRunnable = Runnable {
+        checkpointPending = false
+        sessionTracker.checkpoint()?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
 
     // heartbeat() blocks on the datastore worker for as long as it is busy. Calling it from
     // onAccessibilityEvent ran it on the service's main thread, the same pattern that caused
@@ -128,7 +137,9 @@ class WebWatcher : AccessibilityService() {
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            if (Log.isLoggable(TAG, Log.DEBUG)) {
+                Log.d(TAG, "Package change (${intent.action} ${intent.data}), re-detecting browsers")
+            }
             detectionExecutor.execute { refreshDetectedBrowsers() }
         }
     }
@@ -236,20 +247,35 @@ class WebWatcher : AccessibilityService() {
         val isKnownBrowser = isTrackedBrowser(packageName)
 
         val windowChanged = windowChanged(event.windowId)
-        lastWindowId = event.windowId
 
         if (!isKnownBrowser) {
             packageName?.let { scheduleProbeLookup(it) }
-            // for some browsers like Firefox event.packageName can be null (no extractor matched)
-            // but we are still on the same window
-            if (windowChanged && !browserIsActiveWindow()) {
-                Log.i(TAG, "Window changed away from a tracked browser (new package: $packageName); ending session")
-                handleUrl(null, newBrowser = null)
+            // For some browsers like Firefox event.packageName can be null. An event
+            // on the browser's window still invalidates the previous overlay decision.
+            if (!windowChanged) {
+                toleratedOverlayWindowId = null
+            } else if (event.windowId != toleratedOverlayWindowId) {
+                if (browserIsActiveWindow()) {
+                    // A keyboard or overlay event while the browser keeps focus. Keep
+                    // lastWindowId on the browser's window: otherwise the browser's next
+                    // event counts as a window change, and a Chromium page event (no URL
+                    // bar under its source) ends the visit (aw-android#434). Remember the
+                    // overlay so its further events skip the active-window lookup.
+                    toleratedOverlayWindowId = event.windowId
+                } else {
+                    // No package name at INFO: it records which app the user opened after browsing.
+                    Log.i(TAG, "Window changed away from a tracked browser; ending session")
+                    lastWindowId = event.windowId
+                    toleratedOverlayWindowId = null
+                    handleUrl(null, newBrowser = null)
+                }
             }
 
             return
         }
 
+        lastWindowId = event.windowId
+        toleratedOverlayWindowId = null
         processBrowserEvent(packageName!!, event, windowChanged)
     }
 
@@ -404,13 +430,25 @@ class WebWatcher : AccessibilityService() {
     }
 
     private fun handleUrl(newUrl : String?, newBrowser: String?) {
-        newUrl?.let { Log.i(TAG, "Url: $it, browser: $newBrowser") }
+        // Browsing history is private: log it only when enabled, as for maybeDumpTree.
+        if (newUrl != null && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Url: $newUrl, browser: $newBrowser")
+        }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
+
+    // One pending check at a time: rescheduling on every event would postpone it forever
+    // while the page keeps emitting events. It stops once no visit is open.
+    private fun scheduleCheckpoint() {
+        if (checkpointPending || sessionTracker.currentBrowser == null) return
+        checkpointPending = true
+        mainHandler.postDelayed(checkpointRunnable, CHECKPOINT_INTERVAL_MS)
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
-        if (sessionTracker.handleWindowTitle(newWindowTitle)) {
-            Log.i(TAG, "Title: $newWindowTitle")
+        if (sessionTracker.handleWindowTitle(newWindowTitle) && Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Title: $newWindowTitle")
         }
     }
 
@@ -422,7 +460,9 @@ class WebWatcher : AccessibilityService() {
             .put("audible", false) // TODO
             .put("incognito", false) // TODO
 
-        Log.i(TAG, "Registered event: $data")
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "Registered event: $data")
+        }
         writer.execute {
             ri?.heartbeatHelper(bucket_id, session.start, session.durationSeconds, data, 1.0)
         }
@@ -445,6 +485,8 @@ class WebWatcher : AccessibilityService() {
     companion object {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
+        // How often an open visit is checked against BROWSER_SEGMENT_MAX_LENGTH.
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
         internal val GECKO_BROWSER_PACKAGES = setOf(
             "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
