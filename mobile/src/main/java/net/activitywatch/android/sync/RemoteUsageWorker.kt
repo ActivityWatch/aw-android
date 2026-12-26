@@ -13,7 +13,6 @@ import androidx.work.WorkerParameters
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.deviceHostname
 import net.activitywatch.android.watcher.SESSION_BUCKET_ID
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -68,12 +67,7 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
 
         return uploadClosedWindows(
             state, closedThrough,
-            batch = { start, end ->
-                val periods = JSONArray().put("${Instant.ofEpochMilli(start)}/${Instant.ofEpochMilli(end)}")
-                val events = JSONArray(ri.query("RETURN = query_bucket(\"$SESSION_BUCKET_ID\");", periods.toString()))
-                    .getJSONArray(0)
-                remoteUsageBatch(host, events)
-            },
+            batch = { start, end -> ri.remoteUsageWindow(SESSION_BUCKET_ID, host, start, end) },
             transport = transport,
             key = config.getString("key"),
             current = { !isStopped && readRemoteUsageConfig(configFile)?.optString("session") == session },
@@ -93,11 +87,11 @@ class RemoteUsageWorker(context: Context, params: WorkerParameters) : Worker(con
         private const val WORK = "activitywatch-remote-app-usage"
 
         internal fun enable(context: Context, url: String, key: String) = synchronized(remoteUsageLock) {
-            RemoteImportTransport(url)
+            val transport = RemoteImportTransport(url)
             require(RemoteImportTransport.validApiKey(key)) { "Enter a valid server API key" }
             val file = remoteUsageConfig(context)
             val previous = readRemoteUsageConfig(file)
-            val sameDestination = previous?.optString("url") == url
+            val sameDestination = previous != null && transport.sameDestination(previous.getString("url"))
             val current = if (sameDestination) previous!! else JSONObject()
                 .put("session", UUID.randomUUID().toString())
                 .put("start", System.currentTimeMillis())

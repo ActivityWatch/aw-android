@@ -1,6 +1,7 @@
 package net.activitywatch.android.sync
 
 import android.app.Application
+import androidx.work.testing.WorkManagerTestInitHelper
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,6 +12,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class RemoteUsageStatusTest {
+    @Test fun equivalentEndpointKeepsThePendingBatchWhenRotatingKeys() {
+        val context = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        try {
+            val config = remoteUsageConfig(context)
+            val progress = remoteUsageProgress(context)
+            val pending = """{"session":"first","start":123,"batch":"pending","lastUpload":456}"""
+            config.baseFile.writeText("""{"url":"https://example.org/aw","session":"first","start":1,"key":"old"}""")
+            progress.baseFile.writeText(pending)
+
+            for (address in listOf("https://example.org/aw/", "https://EXAMPLE.org:443/aw")) {
+                RemoteUsageWorker.enable(context, address, "new")
+                val saved = readRemoteUsageConfig(config)!!
+                assertEquals("first", saved.getString("session"))
+                assertEquals(1L, saved.getLong("start"))
+                assertEquals("new", saved.getString("key"))
+                assertEquals(pending, progress.baseFile.readText())
+            }
+
+            // Never send a previous destination's pending data to a different path.
+            RemoteUsageWorker.enable(context, "https://example.org/AW", "other")
+            assertNotEquals("first", readRemoteUsageConfig(config)!!.getString("session"))
+            assertNull(readRemoteUsageConfig(progress))
+        } finally {
+            RemoteUsageWorker.disable(context)
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
     @Test fun failedSetupSurvivesReopeningWithoutSavingCredentialsOrEnablingSync() {
         val context = RuntimeEnvironment.getApplication()
         recordUploadError(context, null, UploadError.SERVER)

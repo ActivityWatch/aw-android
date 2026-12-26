@@ -1,7 +1,15 @@
 package net.activitywatch.android.sync
 
+import net.activitywatch.android.RustInterface
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+
+internal fun RustInterface.remoteUsageWindow(bucketId: String, host: String, start: Long, end: Long): ByteArray? {
+    val periods = JSONArray().put("${Instant.ofEpochMilli(start)}/${Instant.ofEpochMilli(end)}")
+    val events = JSONArray(query("RETURN = query_bucket(\"$bucketId\");", periods.toString())).getJSONArray(0)
+    return remoteUsageBatch(host, events)
+}
 
 /** Export only locally collected app usage, without local database IDs or bucket metadata. */
 internal fun remoteUsageBatch(host: String, events: JSONArray): ByteArray? {

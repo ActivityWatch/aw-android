@@ -15,6 +15,14 @@ internal class RemoteImportTransport(
 ) {
     private val endpoint: URL = importEndpoint(serverUrl)
 
+    fun sameDestination(serverUrl: String): Boolean {
+        val other = importEndpoint(serverUrl)
+        fun URL.effectivePort() = if (port == -1) defaultPort else port
+        // URL.equals can resolve different hostnames to the same IP.
+        return endpoint.host.equals(other.host, ignoreCase = true) &&
+            endpoint.effectivePort() == other.effectivePort() && endpoint.path == other.path
+    }
+
     sealed interface Result {
         data object Accepted : Result
         data object Offline : Result
