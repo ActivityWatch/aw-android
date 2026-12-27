@@ -225,8 +225,19 @@ internal const val CATEGORY_PATH_SEPARATOR = " > "
  * expect), and a `"Work > Programming"` alert covers only that subtree.
  *
  * See ActivityWatch/aw-android#472 (subcategory alerts), #231 and #142.
+ *
+ * @throws IllegalStateException when the native query reported a failure. It does so by
+ * returning an object with an `error` key instead of an array, and a failed query must not
+ * be read as a day with no activity (ActivityWatch/aw-android#431).
  */
 internal fun parseCategorySeconds(jsonResult: String): Map<String?, Double> {
+    val queryError = try {
+        JSONObject(jsonResult).takeIf { it.has("error") }?.optString("error")
+    } catch (e: JSONException) {
+        null // Not an object, so a normal result array (or malformed, handled below).
+    }
+    if (queryError != null) throw IllegalStateException("androidQuery failed: $queryError")
+
     val categories = mutableMapOf<String?, Double>()
     var totalDuration = 0.0
 
