@@ -1,15 +1,28 @@
 package net.activitywatch.android.sync
 
 import android.app.Application
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.core.view.allViews
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import net.activitywatch.android.AWApplication
+import net.activitywatch.android.R
+import net.activitywatch.android.SyncSettingsActivity
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -77,13 +90,45 @@ class RemoteUsageStatusTest {
         }
     }
 
-    @Test fun failedSetupSurvivesReopeningWithoutSavingCredentialsOrEnablingSync() {
+    @Implements(RemoteImportTransport::class, isInAndroidSdk = false)
+    internal class UnsupportedServer {
+        @Implementation
+        fun checkServer(): RemoteImportTransport.Result = RemoteImportTransport.Result.UnsupportedServer
+    }
+
+    @Test
+    @Config(
+        shadows = [UnsupportedServer::class],
+        instrumentedPackages = ["net.activitywatch.android.sync.RemoteImportTransport"],
+    )
+    fun failedAddressCheckLeavesActiveSyncUntouched() {
         val context = RuntimeEnvironment.getApplication()
-        recordUploadError(context, null, UploadError.SERVER)
-        assertNull(readRemoteUsageConfig(remoteUsageConfig(context)))
-        val saved = readRemoteUsageConfig(remoteUsageProgress(context))!!
-        assertEquals(1, saved.length())
-        assertEquals("SERVER", saved.getString("lastError"))
+        shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val config = """{"url":"https://active.example","session":"active","start":1,"key":"old"}"""
+        val progress = """{"session":"active","start":123,"lastUpload":456,"batch":"pending"}"""
+        remoteUsageConfig(context).baseFile.writeText(config)
+        remoteUsageProgress(context).baseFile.writeText(progress)
+        val controller = Robolectric.buildActivity(SyncSettingsActivity::class.java).setup()
+        try {
+            controller.get().findViewById<Button>(R.id.btn_remote_usage_sync).performClick()
+            val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+            val views = dialog.window!!.decorView.allViews
+            val (url, key) = views.filterIsInstance<EditText>().toList()
+            url.setText("https://other.example")
+            key.setText("new")
+            val enable = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            enable.performClick()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!enable.isEnabled && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+                ShadowLooper.idleMainLooper()
+            }
+            assertTrue(views.filterIsInstance<TextView>().any { it.text == context.getString(R.string.remote_usage_server) })
+            assertEquals(config, remoteUsageConfig(context).baseFile.readText())
+            assertEquals(progress, remoteUsageProgress(context).baseFile.readText())
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     @Test fun errorPreservesLastAcknowledgementAndPendingBatchAndIgnoresRetiredWorkers() {

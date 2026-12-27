@@ -68,9 +68,9 @@
     <string name="remote_usage_auth">Access denied. Check the server API key.</string>
     <string name="remote_usage_tls">Secure connection failed. Check the server certificate.</string>
     <string name="remote_usage_network">Server unavailable. Check the connection and try again.</string>
-    <string name="remote_usage_rejected">Server did not confirm the import.</string>
+    <string name="remote_usage_rejected">The server did not confirm this batch. Later uploads are blocked. Disabling sync drops all pending uploads but keeps local history. Re-enabling starts with new activity.</string>
     <string name="remote_usage_local">Could not read or save local sync data.</string>
-    <string name="remote_usage_large">Upload too large. Sync paused.</string>
+    <string name="remote_usage_large">This batch exceeds 256 KB and blocks later uploads. Disabling sync drops all pending uploads but keeps local history. Re-enabling starts with new activity.</string>
     <string name="remote_usage_invalid">Enter an HTTPS server URL and a valid API key.</string>
     <string name="remote_usage_settings_error">Could not save or read direct sync settings.</string>
 </resources>

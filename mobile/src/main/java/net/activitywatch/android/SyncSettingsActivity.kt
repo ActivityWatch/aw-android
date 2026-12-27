@@ -33,7 +33,6 @@ import net.activitywatch.android.sync.RemoteImportTransport
 import net.activitywatch.android.sync.RemoteUsageWorker
 import net.activitywatch.android.sync.UploadError
 import net.activitywatch.android.sync.uploadError
-import net.activitywatch.android.sync.recordUploadError
 import net.activitywatch.android.sync.remoteUsageProgress
 import net.activitywatch.android.sync.readRemoteUsageConfig
 import net.activitywatch.android.sync.remoteUsageConfig
@@ -335,14 +334,13 @@ class SyncSettingsActivity : AppCompatActivity() {
                 enable.isEnabled = true
                 url.isEnabled = true
                 key.isEnabled = true
+                if (error != null) {
+                    status.setText(error.message)
+                    return@launch
+                }
                 try {
-                    if (error != null) {
-                        status.setText(error.message)
-                        recordUploadError(applicationContext, config?.optString("session"), error)
-                    } else {
-                        RemoteUsageWorker.enable(applicationContext, address, token)
-                        dialog.dismiss()
-                    }
+                    RemoteUsageWorker.enable(applicationContext, address, token)
+                    dialog.dismiss()
                 } catch (_: Exception) {
                     status.setText(R.string.remote_usage_settings_error)
                 }

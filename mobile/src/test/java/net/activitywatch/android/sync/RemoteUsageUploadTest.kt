@@ -77,6 +77,20 @@ class RemoteUsageUploadTest {
         assertEquals(0L, JSONObject(disk).getLong("start"))
     }
 
+    @Test fun rejectedAndOversizedBatchesBlockLaterWindows() {
+        val oversized = ByteArray(RemoteImportTransport.MAX_BATCH_BYTES + 1)
+        assertEquals(UploadError.TOO_LARGE, run(2 * window) { _, _ -> oversized })
+        assertEquals(0L, JSONObject(disk).getLong("start"))
+        assertTrue(requests.isEmpty())
+
+        status = 400
+        assertEquals(UploadError.REJECTED, run(2 * window))
+        assertEquals(UploadError.REJECTED, run(2 * window) { _, _ -> error("must retry the same batch") })
+        assertEquals(0L, JSONObject(disk).getLong("start"))
+        assertEquals(2, requests.size)
+        requests.forEach { assertArrayEquals(payload, it.written.toByteArray()) }
+    }
+
     @Test fun preservesTheExactBatchUntilAcknowledgedAcrossRestarts() {
         status = -1
         assertEquals(UploadError.NETWORK, run())

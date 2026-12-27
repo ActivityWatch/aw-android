@@ -133,7 +133,7 @@ internal fun remoteUsageConfig(context: Context) =
 internal fun remoteUsageProgress(context: Context) =
     AtomicFile(File(context.noBackupFilesDir, "remote-usage-progress.json"))
 
-internal fun recordUploadError(context: Context, session: String?, error: UploadError) =
+internal fun recordUploadError(context: Context, session: String, error: UploadError) =
     synchronized(remoteUsageLock) {
         val config = readRemoteUsageConfig(remoteUsageConfig(context))
         if (config?.optString("session") != session) return@synchronized
