@@ -117,7 +117,8 @@ class SessionEventWatcher(val context: Context) {
             return 0
         }
         Log.i(TAG, "Processing session events...")
-        ScreenStateWatcher(context).sendSinceLastStored(ri)
+        val screenStateWatcher = ScreenStateWatcher(context)
+        val preparedScreen = screenStateWatcher.prepare(ri)
 
         // Create bucket for session events
         ri.createBucketsHelper(
@@ -130,6 +131,9 @@ class SessionEventWatcher(val context: Context) {
             getLastEvent(SESSION_BUCKET_ID) to getLastEvent(UNLOCK_BUCKET_ID)
         } catch (e: JSONException) {
             Log.w(TAG, "Skipping session batch after a failed cursor read", e)
+            if (preparedScreen != null) {
+                screenStateWatcher.finishStandalone(ri, preparedScreen)
+            }
             return 0
         }
         lastStoredData = lastSession?.optJSONObject("data")
@@ -141,10 +145,21 @@ class SessionEventWatcher(val context: Context) {
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
+        // When the unlock bucket is empty (e.g. devices without a lockscreen) but sessions
+        // have already been ingested up to [startTimestamp], bound the unlock scan at
+        // [startTimestamp] rather than re-scanning Android's full 7-10 day history from 0L.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
-        val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart
-        )
+        val unlocksSince = if (lastUnlock != null) queryStartAfter(lastUnlock) else startTimestamp
+        val batch = sessionParser.parseIngestBatchSince(
+            sessionsSince = startTimestamp,
+            unlocksSince = unlocksSince,
+            storedSessionStart = storedStart,
+            screenSince = preparedScreen?.resume?.begin,
+        ) ?: return 0
+
+        if (preparedScreen != null) {
+            screenStateWatcher.commit(ri, preparedScreen, batch.screenEvents, batch.queriedAt)
+        }
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps
 

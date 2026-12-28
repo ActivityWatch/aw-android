@@ -43,9 +43,12 @@ class FailedEventReadTest {
         AndroidThreeTen.init(context)
         Datastore.failedBucket = null
         Datastore.stored = "[]"
+        Datastore.perBucketStored.clear()
         Datastore.inserted = 0
+        Datastore.insertedBuckets.clear()
         Datastore.reads.clear()
         UsageSource.queries = 0
+        UsageSource.lastBeginTime = -1L
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
             context.packageName, AppOpsManager.MODE_ALLOWED)
@@ -163,15 +166,62 @@ class FailedEventReadTest {
         assertEquals(1, UsageSource.queries)
     }
 
+    @Test
+    fun emptyUnlockBucketDoesNotTriggerEpochZeroUsageEventsScanWhenSessionsExist() {
+        val storedEpochMs = previous.toEpochMilli()
+        Datastore.perBucketStored[SESSION_BUCKET_ID] =
+            """[{"timestamp":"$previous","duration":30,"data":{"app":"Notes","package":"org.example.notes"}}]"""
+        Datastore.perBucketStored[UNLOCK_BUCKET_ID] = "[]"
+
+        val watcher = SessionEventWatcher(context)
+        injectDatastore(watcher)
+        watcher.processEventsSinceLastUpdate()
+
+        assertEquals(1, UsageSource.queries)
+        assertEquals(
+            "Empty unlock bucket must not reset queryEvents beginTime to 0L when sessions exist",
+            storedEpochMs - net.activitywatch.android.parser.LIFECYCLE_LOOKBACK,
+            UsageSource.lastBeginTime,
+        )
+    }
+
+    @Test
+    @Config(sdk = [30])
+    fun screenStateAndSessionIngestShareASingleQueryEventsCall() {
+        val userManager = context.getSystemService(Context.USER_SERVICE) as android.os.UserManager
+        shadowOf(userManager).setUserUnlocked(true)
+        Datastore.perBucketStored[SCREEN_STATE_BUCKET_ID] =
+            """[{"timestamp":"$previous","duration":10,"data":{"screen":"interactive","keyguard":"hidden"}}]"""
+        Datastore.perBucketStored[SESSION_BUCKET_ID] =
+            """[{"timestamp":"$previous","duration":10,"data":{"app":"Notes","package":"org.example.notes"}}]"""
+        Datastore.perBucketStored[UNLOCK_BUCKET_ID] = "[]"
+
+        val watcher = SessionEventWatcher(context)
+        injectDatastore(watcher)
+        watcher.processEventsSinceLastUpdate()
+
+        assertEquals(
+            "ScreenStateWatcher and SessionParser must share a single queryEvents() Binder IPC",
+            1,
+            UsageSource.queries,
+        )
+        assertTrue(
+            "Shared queryEvents() pass must still commit the extended screen-state span",
+            SCREEN_STATE_BUCKET_ID in Datastore.insertedBuckets,
+        )
+    }
+
     @Implements(UsageStatsManager::class)
     class UsageSource : ShadowUsageStatsManager() {
         companion object {
             var queries = 0
+            var lastBeginTime = -1L
         }
 
         @Implementation
         public override fun queryEvents(beginTime: Long, endTime: Long): UsageEvents {
             queries++
+            lastBeginTime = beginTime
             return super.queryEvents(beginTime, endTime)
         }
     }
@@ -182,7 +232,9 @@ class FailedEventReadTest {
         companion object {
             var failedBucket: String? = null
             var stored = "[]"
+            val perBucketStored = mutableMapOf<String, String>()
             var inserted = 0
+            val insertedBuckets = mutableListOf<String>()
             val reads = mutableListOf<String>()
         }
 
@@ -196,16 +248,25 @@ class FailedEventReadTest {
         fun createBucketHelper(bucketId: String, type: String, client: String): Boolean = true
 
         @Implementation
+        fun getEvents(bucketId: String, limit: Int): String =
+            if (bucketId == failedBucket) """{"error":"read failed"}"""
+            else perBucketStored[bucketId] ?: stored
+
+        @Implementation
         fun getEventsJSON(bucketId: String, limit: Int): JSONArray {
             reads.add(bucketId)
-            return parseEventsJSON(if (bucketId == failedBucket) {
+            val payload = if (bucketId == failedBucket) {
                 """{"error":"read failed"}"""
-            } else stored)
+            } else {
+                perBucketStored[bucketId] ?: stored
+            }
+            return parseEventsJSON(payload)
         }
 
         @Implementation
         fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
             inserted++
+            insertedBuckets.add(bucketId)
         }
     }
 }

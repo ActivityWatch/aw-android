@@ -7,6 +7,7 @@ import android.util.Log
 import net.activitywatch.android.data.*
 import net.activitywatch.android.utils.SessionUtils
 import net.activitywatch.android.utils.attributedPackage
+import net.activitywatch.android.watcher.isScreenStateEventType
 import org.threeten.bp.DateTimeUtils
 import org.threeten.bp.Instant
 import java.util.*
@@ -86,7 +87,15 @@ class SessionParser(private val context: Context) {
         return parseEventsIntoSessions(rawEvents, endTimestamp)
     }
 
-    class IngestBatch(val sessions: List<AppSession>, val unlockTimestamps: List<Long>)
+    class IngestBatch internal constructor(
+        val sessions: List<AppSession>,
+        val unlockTimestamps: List<Long>,
+        internal val screenEvents: List<UsageEvent> = emptyList(),
+        internal val queriedAt: Long = 0L,
+    ) {
+        constructor(sessions: List<AppSession>, unlockTimestamps: List<Long>) :
+            this(sessions, unlockTimestamps, emptyList(), 0L)
+    }
 
     /**
      * Sessions since [sessionsSince] and unlock (KEYGUARD_HIDDEN) timestamps since
@@ -100,28 +109,52 @@ class SessionParser(private val context: Context) {
         sessionsSince: Long,
         unlocksSince: Long,
         storedSessionStart: Long? = null,
-    ): IngestBatch {
+    ): IngestBatch =
+        parseIngestBatchSince(
+            sessionsSince = sessionsSince,
+            unlocksSince = unlocksSince,
+            storedSessionStart = storedSessionStart,
+            screenSince = null,
+        ) ?: IngestBatch(emptyList(), emptyList())
+
+    /**
+     * Single-pass incremental reader shared with [net.activitywatch.android.watcher.ScreenStateWatcher].
+     * Returns null when `UsageStatsManager.queryEvents` returns null (locked user on API 30+).
+     */
+    internal fun parseIngestBatchSince(
+        sessionsSince: Long,
+        unlocksSince: Long,
+        storedSessionStart: Long? = null,
+        screenSince: Long? = null,
+    ): IngestBatch? {
         val currentTime = System.currentTimeMillis()
         // Also read just before [sessionsSince]: a PAUSE there explains a later STOPPED.
         val lifecycleSince = maxOf(0L, sessionsSince - LIFECYCLE_LOOKBACK)
-        val usageEvents = usageStatsManager.queryEvents(minOf(lifecycleSince, unlocksSince), currentTime)
+        val queryBegin = minOf(minOf(lifecycleSince, unlocksSince), screenSince ?: Long.MAX_VALUE)
+        val usageEvents = usageStatsManager.queryEvents(queryBegin, currentTime)
         if (usageEvents == null) {
             Log.w(TAG, "queryEvents returned null (user locked or usage stats unavailable); skipping batch")
-            return IngestBatch(emptyList(), emptyList())
+            return null
         }
         val rawEvents = mutableListOf<UsageEvent>()
         val unlockTimestamps = mutableListOf<Long>()
+        val screenEvents = if (screenSince != null) mutableListOf<UsageEvent>() else null
 
         val event = UsageEvents.Event()
         while (usageEvents.hasNextEvent()) {
             usageEvents.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
-                if (event.timeStamp >= unlocksSince) unlockTimestamps.add(event.timeStamp)
-            } else if (isRelevantEvent(event) && event.timeStamp >= lifecycleSince) {
+            val ts = event.timeStamp
+            val type = event.eventType
+            if (screenEvents != null && ts >= screenSince!! && isScreenStateEventType(type)) {
+                screenEvents.add(UsageEvent(type, ts, event.packageName ?: "", ""))
+            }
+            if (type == UsageEvents.Event.KEYGUARD_HIDDEN) {
+                if (ts >= unlocksSince) unlockTimestamps.add(ts)
+            } else if (isRelevantEvent(event) && ts >= lifecycleSince) {
                 rawEvents.add(
                     UsageEvent(
-                        eventType = event.eventType,
-                        timeStamp = event.timeStamp,
+                        eventType = type,
+                        timeStamp = ts,
                         packageName = attributedPackage(event),
                         className = event.className ?: ""
                     )
@@ -137,7 +170,9 @@ class SessionParser(private val context: Context) {
                 openSessionEnd = currentTime, storedSessionStart = storedSessionStart,
                 sessionsSince = sessionsSince
             ),
-            unlockTimestamps = unlockTimestamps.sorted()
+            unlockTimestamps = unlockTimestamps.sorted(),
+            screenEvents = screenEvents ?: emptyList(),
+            queriedAt = currentTime,
         )
     }
 
@@ -150,9 +185,9 @@ class SessionParser(private val context: Context) {
             return emptyList()
         }
         val unlockTimestamps = mutableListOf<Long>()
+        val event = UsageEvents.Event()
 
         while (usageEvents.hasNextEvent()) {
-            val event = UsageEvents.Event()
             usageEvents.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) {
                 unlockTimestamps.add(event.timeStamp)
@@ -179,9 +214,9 @@ class SessionParser(private val context: Context) {
             return emptyList()
         }
         val events = mutableListOf<UsageEvent>()
+        val event = UsageEvents.Event()
 
         while (usageEvents.hasNextEvent()) {
-            val event = UsageEvents.Event()
             usageEvents.getNextEvent(event)
 
             // Filter for relevant activity events
