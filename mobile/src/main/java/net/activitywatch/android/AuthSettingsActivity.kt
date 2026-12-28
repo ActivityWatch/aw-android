@@ -53,6 +53,7 @@ class AuthSettingsActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvHelp: TextView
     private lateinit var groupRestart: View
+    private lateinit var tvRestartHint: TextView
     private lateinit var btnRestart: Button
     private lateinit var btnCopy: Button
     private lateinit var btnRegenerate: Button
@@ -75,8 +76,6 @@ class AuthSettingsActivity : AppCompatActivity() {
     // mutex must not write the switch back if a newer action expressed another intent.
     private var toggleGeneration = 0
 
-    private var isRestarting = false
-
     private val isScreenGone: Boolean
         get() = isFinishing || isDestroyed
 
@@ -97,6 +96,7 @@ class AuthSettingsActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tv_status)
         tvHelp = findViewById(R.id.tv_help)
         groupRestart = findViewById(R.id.group_restart)
+        tvRestartHint = findViewById(R.id.tv_restart_hint)
         btnRestart = findViewById(R.id.btn_restart_app)
         tvHelp.text = (
             "When enabled, ActivityWatch clients (browser, desktop app) must include " +
@@ -110,6 +110,7 @@ class AuthSettingsActivity : AppCompatActivity() {
         // The saved state is not on screen yet: a tap now would be overwritten by the
         // queued refresh, which reads the pre-tap state. Enable it once that lands.
         switchAuthEnabled.isEnabled = false
+        if (restarting) lockForRestart()
 
         scheduleRefreshUI()
 
@@ -132,23 +133,23 @@ class AuthSettingsActivity : AppCompatActivity() {
         // Queued behind saves that are still running, so the new process reads the last one.
         btnRestart.setOnClickListener {
             // Nothing may be queued behind the restart: the process would end before it runs.
-            isRestarting = true
-            btnRestart.isEnabled = false
-            btnRegenerate.isEnabled = false
-            switchAuthEnabled.isEnabled = false
+            restarting = true
+            lockForRestart()
+            // The application context outlives this screen, which may be recreated meanwhile.
+            val appContext = applicationContext
             launchAuthAction {
                 // A commit that hangs or fails must not keep the user from restarting. The
                 // blocking call can't be cancelled, so only the wait for it is limited.
                 val commit = authScope.async(Dispatchers.IO) {
                     try {
-                        commitEvents(applicationContext)
+                        commitEvents(appContext)
                     } catch (e: Throwable) {
                         // Throwable: a missing native library is an UnsatisfiedLinkError.
                         Log.w(TAG, "Restarting without committing events", e)
                     }
                 }
                 withTimeoutOrNull(COMMIT_TIMEOUT_MS) { commit.await() }
-                restartApp(this)
+                restartApp(appContext)
             }
         }
 
@@ -262,6 +263,13 @@ class AuthSettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun lockForRestart() {
+        btnRestart.isEnabled = false
+        btnRegenerate.isEnabled = false
+        switchAuthEnabled.isEnabled = false
+        tvStatus.text = "Restarting ActivityWatch…"
+    }
+
     private fun launchAuthAction(action: suspend () -> Unit) {
         authScope.launch {
             authActionMutex.withLock { action() }
@@ -284,7 +292,7 @@ class AuthSettingsActivity : AppCompatActivity() {
             if (isScreenGone) return@launchAuthAction
             // A queued Regenerate can supersede the initial read before the switch
             // is enabled. The state has loaded, even when its rendering is stale.
-            switchAuthEnabled.isEnabled = !isRestarting
+            switchAuthEnabled.isEnabled = !restarting
             if (generation == toggleGeneration) applyAuthToUI(auth)
         }
     }
@@ -297,11 +305,19 @@ class AuthSettingsActivity : AppCompatActivity() {
             if (restartNeeded) "Authentication $state (restart app to apply)"
             else "Authentication is $state"
         groupRestart.visibility = if (restartNeeded) View.VISIBLE else View.GONE
+        // A server started without a key accepts every request, so nothing fails; the
+        // new key just isn't enforced yet.
+        tvRestartHint.text =
+            if (RustInterface.serverApiKey == null) {
+                "Until ActivityWatch restarts, the server does not ask for a key, so other apps can still read your data without one. Swiping the app away does not restart it."
+            } else {
+                "Until ActivityWatch restarts, sync and export will fail. Swiping the app away does not restart it."
+            }
     }
 
     private fun applyAuthToUI(auth: ConfigManager.AuthConfig) {
         // The first applied state is the saved one; from here taps are meaningful.
-        switchAuthEnabled.isEnabled = !isRestarting
+        switchAuthEnabled.isEnabled = !restarting
         showStatus(auth.apiKey)
         if (auth.isEnabled) {
             tvApiKey.text = auth.apiKey
@@ -321,6 +337,13 @@ class AuthSettingsActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "AuthSettingsActivity"
         private const val COMMIT_TIMEOUT_MS = 5_000L
+
+        // Set once Restart is tapped. Process scope, like the queue it guards: a recreated
+        // screen (dark mode, locale or font size changes recreate it) must not offer edits
+        // that the restart will drop. The process ends soon after, so it is only reset in tests.
+        @Volatile
+        @VisibleForTesting
+        internal var restarting = false
 
         @VisibleForTesting
         internal var commitEvents: (Context) -> Unit = {

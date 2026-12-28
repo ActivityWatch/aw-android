@@ -42,6 +42,7 @@ class AuthSettingsRegenerateTest {
 
     @After
     fun stopServer() {
+        AuthSettingsActivity.restarting = false
         RustInterface.serverApiKey = null
         RustInterface.serverStarted = false
     }
@@ -155,6 +156,66 @@ class AuthSettingsRegenerateTest {
             finishCommit.countDown()
             AuthSettingsActivity.commitEvents = commitEvents
             ShadowProcess.clearKilledProcesses()
+        }
+    }
+
+    @Test
+    fun recreatedScreenStaysLockedWhileTheRestartRuns() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val commitEvents = AuthSettingsActivity.commitEvents
+        val committing = CountDownLatch(1)
+        val finishCommit = CountDownLatch(1)
+        AuthSettingsActivity.commitEvents = {
+            committing.countDown()
+            finishCommit.await(4, TimeUnit.SECONDS)
+        }
+        val first = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
+        var second: org.robolectric.android.controller.ActivityController<AuthSettingsActivity>? = null
+        try {
+            first.get().findViewById<Button>(R.id.btn_restart_app).performClick()
+            awaitMain { committing.count == 0L }
+            // What a dark-mode or locale change does during the commit wait.
+            first.pause().stop().destroy()
+            second = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
+            ShadowLooper.idleMainLooper()
+            val screen = second.get()
+            for (id in listOf(R.id.btn_regenerate_key, R.id.switch_auth_enabled, R.id.btn_restart_app)) {
+                assertFalse(
+                    "a change made now would be lost when the process ends",
+                    screen.findViewById<View>(id).isEnabled,
+                )
+            }
+            assertEquals("Restarting ActivityWatch…", screen.findViewById<TextView>(R.id.tv_status).text.toString())
+            finishCommit.countDown()
+            awaitMain { ShadowProcess.wasKilled(Process.myPid()) }
+            // Started from the application context, not the destroyed first screen.
+            assertEquals(MainActivity::class.java.name, shadowOf(context).nextStartedActivity.component?.className)
+        } finally {
+            finishCommit.countDown()
+            second?.pause()?.stop()?.destroy()
+            AuthSettingsActivity.commitEvents = commitEvents
+            ShadowProcess.clearKilledProcesses()
+        }
+    }
+
+    @Test
+    fun turningAuthOnForAServerWithoutAKeyDoesNotSayThatSyncFails() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        RustInterface.serverApiKey = null
+        ConfigManager(context).generateAndSetApiKey()
+        AWPreferences(context).setDashboardAuthEnabled(true)
+        val controller = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val status = activity.findViewById<TextView>(R.id.tv_status)
+            awaitMain { status.text.toString().startsWith("Authentication") }
+            val hint = activity.findViewById<TextView>(R.id.tv_restart_hint).text.toString()
+            assertTrue(hint, hint.contains("without one"))
+            assertFalse(hint, hint.contains("will fail"))
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 
