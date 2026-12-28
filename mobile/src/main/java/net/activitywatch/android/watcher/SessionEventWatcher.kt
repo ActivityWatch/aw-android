@@ -16,7 +16,12 @@ import kotlinx.coroutines.*
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
 
-class SessionEventWatcher(val context: Context) {
+class SessionEventWatcher internal constructor(
+    val context: Context,
+    private val providedRust: RustInterface?,
+) {
+    constructor(context: Context) : this(context, null)
+
     // Lazy so constructing SessionEventWatcher on the main thread (e.g. from the
     // lifecycleScope.launch body in MainActivity.onResume, which runs inline via
     // Dispatchers.Main.immediate) does not call Thread.start() on the UI thread.
@@ -58,7 +63,7 @@ class SessionEventWatcher(val context: Context) {
         }
     }
 
-    private fun rustInterface(): RustInterface? = rust.await()
+    private fun rustInterface(): RustInterface? = providedRust ?: rust.await()
 
     // Data of the last stored session, reused when that session is emitted again so the
     // server merge (which needs identical data) extends it. Re-deriving it would read the
@@ -117,12 +122,18 @@ class SessionEventWatcher(val context: Context) {
             return 0
         }
         Log.i(TAG, "Processing session events...")
+        val bucketsToEnsure = LinkedHashMap<String, String>().apply {
+            put(SESSION_BUCKET_ID, "currentwindow")
+            put(UNLOCK_BUCKET_ID, "os.lockscreen.unlocks")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                context.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked == true &&
+                UsageStatsWatcher.isUsageAllowed(context)
+            ) {
+                put(SCREEN_STATE_BUCKET_ID, SCREEN_STATE_BUCKET_TYPE)
+            }
+        }
+        ri.createBucketsHelper(bucketsToEnsure)
         ScreenStateWatcher(context).sendSinceLastStored(ri)
-
-        // Create bucket for session events
-        ri.createBucketsHelper(
-            mapOf(SESSION_BUCKET_ID to "currentwindow", UNLOCK_BUCKET_ID to "os.lockscreen.unlocks")
-        )
 
         // Read both cursors before changing state or querying Android history. A failed
         // lookup is not an empty bucket: skip this batch rather than replay from zero.

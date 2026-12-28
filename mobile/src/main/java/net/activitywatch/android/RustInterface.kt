@@ -113,6 +113,9 @@ internal class WriteFailureLog(private val log: (String) -> Unit = { Log.w(TAG, 
 class RustInterface(context: Context? = null) {
 
     private val appContext: Context? = context?.applicationContext
+    // Nullable and lazily allocated under synchronized(this) so Robolectric shadows that
+    // replace __constructor__ never leave a non-null field uninitialized.
+    private var knownBuckets: MutableSet<String>? = null
 
     init {
         // Never touch the datastore while the bucket-hostname rewrite has sqlite.db open
@@ -275,6 +278,11 @@ class RustInterface(context: Context? = null) {
                 ?: throw IllegalStateException(
                     "Context is required but was not provided during initialization"
                 )
+        synchronized(this) {
+            if (knownBuckets?.containsAll(buckets.keys) == true) {
+                return true
+            }
+        }
         val hostname = getDeviceName(context)
         val existing = try {
             getBucketsJSON().keys().asSequence().toSet()
@@ -292,7 +300,13 @@ class RustInterface(context: Context? = null) {
                         """{"id": "$bucket_id", "type": "$type", "hostname": "$hostname", "client": "$client"}"""
                     )
                 Log.w(TAG, msg)
-                if (writeErrorOf(msg) != null) allExist = false
+                if (writeErrorOf(msg) != null) {
+                    allExist = false
+                } else {
+                    synchronized(this) {
+                        (knownBuckets ?: HashSet<String>().also { knownBuckets = it }).add(bucket_id)
+                    }
+                }
             }
         }
         return allExist
@@ -349,7 +363,14 @@ class RustInterface(context: Context? = null) {
      *   `{"error": "..."}`, which parses fine, so it is turned into an exception here;
      *   otherwise callers would read the error object as a bucket map.
      */
-    fun getBucketsJSON(): JSONObject = parseBucketsJSON(getBuckets())
+    fun getBucketsJSON(): JSONObject =
+        parseBucketsJSON(getBuckets()).also { json ->
+            synchronized(this) {
+                val cache = knownBuckets ?: HashSet<String>().also { knownBuckets = it }
+                cache.clear()
+                json.keys().forEach { cache.add(it) }
+            }
+        }
 
     /**
      * @param limit Maximum number of events to return, or `-1` (default) for no limit.
