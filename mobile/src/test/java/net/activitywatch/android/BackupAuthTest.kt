@@ -9,6 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
@@ -55,8 +56,23 @@ class BackupAuthTest {
 
     @Test
     fun absentConfigRegeneratesAKeyWhenRestoredAuthIsEnabled() {
-        assertTrue(ensureDashboardApiKey(context).isNotBlank())
-        assertEquals(ensureDashboardApiKey(context), ConfigManager(context).readAuthConfig().apiKey)
+        val key = ensureDashboardApiKey(context)
+        assertTrue(key.isNotBlank())
+        assertEquals(key, ConfigManager(context).readAuthConfig().apiKey)
+        // The excluded path has to be where the key really is.
+        assertEquals(key, extractApiKey(config.readText()))
+    }
+
+    @Test
+    fun theKeyIsWrittenThroughTheExcludedTemporaryFile() {
+        val temporary = File(context.filesDir, "config.toml.tmp")
+        // A directory in its place makes the write fail, if that is the file being written.
+        assertTrue(temporary.mkdir())
+        try {
+            assertThrows(IOException::class.java) { ensureDashboardApiKey(context) }
+        } finally {
+            temporary.delete()
+        }
     }
 
     @Test
