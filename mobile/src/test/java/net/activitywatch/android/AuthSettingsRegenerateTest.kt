@@ -1,10 +1,13 @@
 package net.activitywatch.android
 
 import android.app.Application
+import android.os.Process
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +24,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowProcess
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -29,6 +33,19 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class AuthSettingsRegenerateTest {
+    // The settings screen opens from a running app, whose server read its key at start.
+    @Before
+    fun startServerWithAnotherKey() {
+        RustInterface.serverApiKey = "key-the-server-started-with"
+        RustInterface.serverStarted = true
+    }
+
+    @After
+    fun stopServer() {
+        RustInterface.serverApiKey = null
+        RustInterface.serverStarted = false
+    }
+
     // Auth actions run on a process-lifetime scope and resume on the main looper, which
     // Robolectric resets between tests. A test that returns while an action is still
     // finishing (it observed the IO write, not the main-thread tail) would drop that
@@ -68,6 +85,63 @@ class AuthSettingsRegenerateTest {
             )
             // The dashboard must load with the key the server will enforce.
             assertEquals(configuredKey, ensureDashboardApiKey(context))
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun restartIsOfferedUntilTheServerUsesTheSavedKey() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        RustInterface.serverApiKey = ConfigManager(context).generateAndSetApiKey()
+        AWPreferences(context).setDashboardAuthEnabled(true)
+
+        assertEquals("Authentication is enabled" to View.GONE, openScreen())
+
+        // The saved key changes, the server keeps the old one, and the screen is reopened.
+        val newKey = ConfigManager(context).generateAndSetApiKey()
+        assertEquals("Authentication enabled (restart app to apply)" to View.VISIBLE, openScreen())
+        assertTrue(ConfigManager(context).clearApiKey())
+        assertEquals("Authentication disabled (restart app to apply)" to View.VISIBLE, openScreen())
+
+        // After the restart.
+        RustInterface.serverApiKey = null
+        assertEquals("Authentication is disabled" to View.GONE, openScreen())
+        assertTrue(ConfigManager(context).setApiKey(newKey))
+        RustInterface.serverApiKey = newKey
+        assertEquals("Authentication is enabled" to View.GONE, openScreen())
+
+        // Without a server there is nothing to restart: it reads the saved key when it starts.
+        RustInterface.serverApiKey = null
+        RustInterface.serverStarted = false
+        assertEquals("Authentication is enabled" to View.GONE, openScreen())
+    }
+
+    @Test
+    fun restartButtonEndsTheProcessAndOpensTheDashboard() {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val controller = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
+        try {
+            controller.get().findViewById<Button>(R.id.btn_restart_app).performClick()
+            awaitMain { ShadowProcess.wasKilled(Process.myPid()) }
+            val started = shadowOf(context).nextStartedActivity
+            assertEquals(MainActivity::class.java.name, started.component?.className)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowProcess.clearKilledProcesses()
+        }
+    }
+
+    /** The status line and the visibility of the restart button once the saved state shows. */
+    private fun openScreen(): Pair<String, Int> {
+        val controller = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val status = activity.findViewById<TextView>(R.id.tv_status)
+            awaitMain { status.text.toString().startsWith("Authentication") }
+            return status.text.toString() to activity.findViewById<View>(R.id.group_restart).visibility
         } finally {
             controller.pause().stop().destroy()
         }

@@ -3,10 +3,13 @@ package net.activitywatch.android
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.os.Process
 import android.view.MenuItem
 import android.view.View
 import android.widget.Button
@@ -25,6 +28,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/**
+ * Ends this process and opens the dashboard in a new one.
+ *
+ * Swiping the app away does not end the process, because the foreground service keeps it
+ * (and the server in it) alive.
+ */
+internal fun restartApp(context: Context) {
+    context.startActivity(
+        Intent.makeRestartActivityTask(ComponentName(context, MainActivity::class.java))
+    )
+    Process.killProcess(Process.myPid())
+}
+
 class AuthSettingsActivity : AppCompatActivity() {
 
     private lateinit var configManager: ConfigManager
@@ -32,6 +48,8 @@ class AuthSettingsActivity : AppCompatActivity() {
     private lateinit var tvApiKey: TextView
     private lateinit var tvStatus: TextView
     private lateinit var tvHelp: TextView
+    private lateinit var groupRestart: View
+    private lateinit var btnRestart: Button
     private lateinit var btnCopy: Button
     private lateinit var btnRegenerate: Button
     private lateinit var switchAuthEnabled: SwitchCompat
@@ -72,11 +90,13 @@ class AuthSettingsActivity : AppCompatActivity() {
         tvApiKey = findViewById(R.id.tv_api_key)
         tvStatus = findViewById(R.id.tv_status)
         tvHelp = findViewById(R.id.tv_help)
+        groupRestart = findViewById(R.id.group_restart)
+        btnRestart = findViewById(R.id.btn_restart_app)
         tvHelp.text = (
             "When enabled, ActivityWatch clients (browser, desktop app) must include " +
             "this key to access data. Use the key in the URL:\n\n" +
             "http://localhost:${ServerPort.value}/?token=YOUR_KEY\n\n" +
-            "Changes take effect after restarting the app."
+            "A new key or setting applies once ActivityWatch has restarted."
         )
         btnCopy = findViewById(R.id.btn_copy_key)
         btnRegenerate = findViewById(R.id.btn_regenerate_key)
@@ -102,6 +122,9 @@ class AuthSettingsActivity : AppCompatActivity() {
                 Toast.makeText(this@AuthSettingsActivity, "API key copied to clipboard", Toast.LENGTH_SHORT).show()
             }
         }
+
+        // Queued behind saves that are still running, so the new process reads the last one.
+        btnRestart.setOnClickListener { launchAuthAction { restartApp(this) } }
 
         btnRegenerate.setOnClickListener {
             val generation = ++toggleGeneration
@@ -132,8 +155,8 @@ class AuthSettingsActivity : AppCompatActivity() {
                 isUpdatingSwitch = true
                 switchAuthEnabled.isChecked = true
                 isUpdatingSwitch = false
-                tvStatus.text = "Authentication enabled (restart app to apply)"
-                Toast.makeText(this@AuthSettingsActivity, "New API key generated. Restart app to apply.", Toast.LENGTH_LONG).show()
+                showStatus(newKey)
+                Toast.makeText(this@AuthSettingsActivity, "New API key generated", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -141,6 +164,7 @@ class AuthSettingsActivity : AppCompatActivity() {
             if (isUpdatingSwitch) return@setOnCheckedChangeListener
             val generation = ++toggleGeneration
             launchAuthAction {
+                val savedKey: String?
                 if (isChecked) {
                     val current = withContext(Dispatchers.IO) { configManager.readAuthConfig() }
                     if (!current.isEnabled) {
@@ -163,9 +187,11 @@ class AuthSettingsActivity : AppCompatActivity() {
                         }
                         if (isScreenGone) return@launchAuthAction
                         tvApiKey.text = newKey
+                        savedKey = newKey
                         // Only show the toast when a write actually happened
-                        Toast.makeText(this@AuthSettingsActivity, "Setting saved. Restart app to apply.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@AuthSettingsActivity, "Setting saved", Toast.LENGTH_SHORT).show()
                     } else {
+                        savedKey = current.apiKey
                         withContext(Dispatchers.IO) {
                             synchronized(AUTH_CONFIG_LOCK) {
                                 AWPreferences(this@AuthSettingsActivity).setDashboardAuthEnabled(true)
@@ -174,7 +200,6 @@ class AuthSettingsActivity : AppCompatActivity() {
                     }
                     if (isScreenGone) return@launchAuthAction
                     btnCopy.visibility = View.VISIBLE
-                    tvStatus.text = "Authentication enabled (restart app to apply)"
                 } else {
                     // Key clear and preference write are in one IO block so a lifecycle
                     // cancel between clearApiKey() and the preference write cannot leave
@@ -196,9 +221,10 @@ class AuthSettingsActivity : AppCompatActivity() {
                     if (isScreenGone) return@launchAuthAction
                     tvApiKey.text = "(none)"
                     btnCopy.visibility = View.GONE
-                    tvStatus.text = "Authentication disabled (restart app to apply)"
-                    Toast.makeText(this@AuthSettingsActivity, "Setting saved. Restart app to apply.", Toast.LENGTH_SHORT).show()
+                    savedKey = null
+                    Toast.makeText(this@AuthSettingsActivity, "Setting saved", Toast.LENGTH_SHORT).show()
                 }
+                showStatus(savedKey)
                 // Only the newest toggle owns the switch: an older save finishing late
                 // must not flip it back to an intent the user has already replaced.
                 if (generation == toggleGeneration && !isScreenGone) {
@@ -237,19 +263,28 @@ class AuthSettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Says whether [savedKey] is in effect, and offers a restart when it isn't yet. */
+    private fun showStatus(savedKey: String?) {
+        val state = if (savedKey.isNullOrEmpty()) "disabled" else "enabled"
+        val restartNeeded = RustInterface.isRestartNeededFor(savedKey)
+        tvStatus.text =
+            if (restartNeeded) "Authentication $state (restart app to apply)"
+            else "Authentication is $state"
+        groupRestart.visibility = if (restartNeeded) View.VISIBLE else View.GONE
+    }
+
     private fun applyAuthToUI(auth: ConfigManager.AuthConfig) {
         // The first applied state is the saved one; from here taps are meaningful.
         switchAuthEnabled.isEnabled = true
+        showStatus(auth.apiKey)
         if (auth.isEnabled) {
             tvApiKey.text = auth.apiKey
-            tvStatus.text = "Authentication is enabled"
             isUpdatingSwitch = true
             switchAuthEnabled.isChecked = true
             isUpdatingSwitch = false
             btnCopy.visibility = View.VISIBLE
         } else {
             tvApiKey.text = "(none — authentication disabled)"
-            tvStatus.text = "Authentication is disabled"
             isUpdatingSwitch = true
             switchAuthEnabled.isChecked = false
             isUpdatingSwitch = false

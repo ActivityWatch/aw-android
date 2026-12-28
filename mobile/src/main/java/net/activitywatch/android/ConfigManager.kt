@@ -13,7 +13,8 @@ private const val TAG = "ConfigManager"
  * section, so we handle it with simple string operations rather than pulling
  * in a full TOML library.
  *
- * Changes take effect after the server restarts (i.e. app restart).
+ * Changes take effect after the server restarts, which takes a new app process
+ * (see [restartApp]).
  */
 class ConfigManager(context: Context) {
 

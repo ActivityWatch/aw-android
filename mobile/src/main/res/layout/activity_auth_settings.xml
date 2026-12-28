@@ -42,6 +42,31 @@
             android:textColor="?android:attr/textColorSecondary"
             android:text="Checking…" />
 
+        <!-- Shown while the running server still uses the previous setting -->
+        <LinearLayout
+            android:id="@+id/group_restart"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="24dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:text="Until ActivityWatch restarts, sync and export will fail. Swiping the app away does not restart it."
+                android:textAppearance="?android:attr/textAppearanceSmall" />
+
+            <Button
+                android:id="@+id/btn_restart_app"
+                style="@style/Widget.AppCompat.Button.Colored"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Restart ActivityWatch" />
+
+        </LinearLayout>
+
         <!-- API key section -->
         <TextView
             android:layout_width="match_parent"
@@ -97,7 +122,7 @@
             android:layout_height="wrap_content"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorSecondary"
-            android:text="When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:5600/?token=YOUR_KEY\n\nChanges take effect after restarting the app." />
+            android:text="When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:5600/?token=YOUR_KEY\n\nA new key or setting applies once ActivityWatch has restarted." />
 
     </LinearLayout>
 </ScrollView>
