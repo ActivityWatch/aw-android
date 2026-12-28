@@ -107,6 +107,16 @@ class SyncScheduler(private val context: Context) {
         // and is idempotent across service restarts.
     }
 
+    /**
+     * Stops the scheduler when the user has disabled sync, also disarming the 15-minute
+     * wakeup alarm so the device is not woken merely to discover sync is off.
+     */
+    fun disable() {
+        stop()
+        prefs.setSchedulerNextRunAt(0L)
+        cancelAlarm(context)
+    }
+
     private fun getSyncPendingIntent(): PendingIntent {
         val intent = Intent(ACTION_SYNC_ALARM).setPackage(context.packageName)
         return PendingIntent.getBroadcast(
@@ -144,13 +154,16 @@ class SyncScheduler(private val context: Context) {
             // Recorded even when this pass was skipped because the fallback was already
             // syncing: the chain is alive and has its next pass scheduled, so the next alarm
             // must not run a sync just before it.
-            prefs.setHandlerPassAt(System.currentTimeMillis())
-            if (isRunning) {
-                val nextRunAt = System.currentTimeMillis() + SYNC_INTERVAL_MS
-                Log.i(TAG, "Scheduling next sync in 15 minutes")
-                handler.removeCallbacks(syncRunnable)
-                handler.postDelayed(syncRunnable, SYNC_INTERVAL_MS)
-                prefs.setSchedulerNextRunAt(nextRunAt)
+            val finishedAt = System.currentTimeMillis()
+            prefs.setHandlerPassAt(finishedAt)
+            synchronized(lifecycleLock) {
+                if (isRunning) {
+                    val nextRunAt = finishedAt + SYNC_INTERVAL_MS
+                    Log.i(TAG, "Scheduling next sync in 15 minutes")
+                    handler.removeCallbacks(syncRunnable)
+                    handler.postDelayed(syncRunnable, SYNC_INTERVAL_MS)
+                    prefs.setSchedulerNextRunAt(nextRunAt)
+                }
             }
         }
     }
