@@ -75,18 +75,54 @@ internal val ANDROID_THEME_HOOK_JS = """
   if (window.__awAndroidThemeHook) return;
   window.__awAndroidThemeHook = true;
 
-  function resolve() {
-    var setting = localStorage.getItem('theme') || 'auto';
+  function resolve(setting) {
     var prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     var hasDarkCss = !!document.querySelector('link[href*="dark.css"]');
     var dark = setting === 'dark' || (setting !== 'light' && (hasDarkCss || prefersDark));
     return dark ? 'dark' : 'light';
   }
 
+  var lastReportedScheme = null;
+  var lastReportedSetting = null;
+
   function notify() {
     if (typeof Android === 'undefined') return;
-    if (Android.reportColorScheme) Android.reportColorScheme(resolve());
-    if (Android.reportThemeSetting) Android.reportThemeSetting(localStorage.getItem('theme') || 'auto');
+    var setting = localStorage.getItem('theme') || 'auto';
+    var scheme = resolve(setting);
+    if (Android.reportColorScheme && scheme !== lastReportedScheme) {
+      lastReportedScheme = scheme;
+      Android.reportColorScheme(scheme);
+    }
+    if (Android.reportThemeSetting && setting !== lastReportedSetting) {
+      lastReportedSetting = setting;
+      Android.reportThemeSetting(setting);
+    }
+  }
+
+  function hasLinkNode(nodeList) {
+    for (var i = 0; i < nodeList.length; i++) {
+      var node = nodeList[i];
+      if (!node) continue;
+      if (node.nodeName === 'LINK' || (node.querySelector && node.querySelector('link'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function onHeadMutations(mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (m.type === 'attributes') {
+        if (m.target && m.target.nodeName === 'LINK') {
+          notify();
+          return;
+        }
+      } else if (hasLinkNode(m.addedNodes) || hasLinkNode(m.removedNodes)) {
+        notify();
+        return;
+      }
+    }
   }
 
   var settledReported = false;
@@ -190,7 +226,12 @@ internal val ANDROID_THEME_HOOK_JS = """
     }
   } catch (e) {}
   if (document.head) {
-    new MutationObserver(notify).observe(document.head, { childList: true, subtree: true });
+    new MutationObserver(onHeadMutations).observe(document.head, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['href', 'disabled', 'media'],
+    });
   }
   var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   if (mq) {

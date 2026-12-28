@@ -138,6 +138,47 @@ class WebUiThemeHookTest {
         }
     }
 
+    @Test
+    fun unrelatedHeadMutationsSkipBridgeReportsWhileDarkStylesheetLinkReportsOnce() {
+        withPage { view ->
+            try {
+                evaluate(view, "localStorage.removeItem('theme');")
+                evaluate(view, ANDROID_THEME_HOOK_JS)
+                evaluate(
+                    view,
+                    """
+                    window.colorSchemes = [];
+                    window.themeSettings = [];
+                    document.title = 'ActivityWatch - Buckets';
+                    var style = document.createElement('style');
+                    style.textContent = '.noop {}';
+                    document.head.appendChild(style);
+                    """.trimIndent(),
+                )
+                Thread.sleep(100)
+                assertEquals("\"0|0\"", evaluate(view, "window.colorSchemes.length + '|' + window.themeSettings.length"))
+
+                // Appending dark.css changes resolved scheme under auto -> reported once;
+                // subsequent title change does not re-fire the bridge.
+                evaluate(
+                    view,
+                    """
+                    var link = document.createElement('link');
+                    link.rel = 'stylesheet';
+                    link.href = '/dark.css';
+                    document.head.appendChild(link);
+                    """.trimIndent(),
+                )
+                await { evaluate(view, "window.colorSchemes.join(',')") == "\"dark\"" }
+                evaluate(view, "document.title = 'ActivityWatch - Settings';")
+                Thread.sleep(100)
+                assertEquals("\"dark|0\"", evaluate(view, "window.colorSchemes.join(',') + '|' + window.themeSettings.length"))
+            } finally {
+                evaluate(view, "localStorage.removeItem('theme');")
+            }
+        }
+    }
+
     private fun withPage(baseUrl: String = "http://127.0.0.1/", test: (WebView) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         lateinit var view: WebView

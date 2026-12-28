@@ -40,6 +40,28 @@ class NativeScreenThemeActivityTest {
         checkScreen(SyncSettingsActivity::class.java, "night", "light", Configuration.UI_MODE_NIGHT_NO, R.color.chrome_light)
     }
 
+    @Test
+    fun setWebUiThemeSkipsRedundantPreferenceWrites() {
+        val context = RuntimeEnvironment.getApplication()
+        val preferences = AWPreferences(context)
+        preferences.setWebUiTheme("light")
+
+        var changes = 0
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "webUiTheme") changes++
+        }
+        preferences.registerListener(listener)
+        try {
+            preferences.setWebUiTheme("dark")
+            preferences.setWebUiTheme("dark")
+            preferences.setWebUiTheme("DARK")
+            assertEquals(1, changes)
+        } finally {
+            preferences.unregisterListener(listener)
+            preferences.setWebUiTheme("auto")
+        }
+    }
+
     private fun checkScreen(
         activityClass: Class<out AppCompatActivity>,
         deviceMode: String,
