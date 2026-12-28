@@ -11,14 +11,25 @@ import org.threeten.bp.Instant
 
 data class Event(val timestamp: Instant, val duration: Double = 0.0, val data: JSONObject) {
     companion object {
-        fun fromUsageEvent(usageEvent: UsageEvents.Event, context: Context, includeClassname: Boolean = true): Event {
+        fun fromUsageEvent(
+            usageEvent: UsageEvents.Event,
+            context: Context,
+            includeClassname: Boolean = true,
+            appLabelCache: MutableMap<String, String>? = null,
+        ): Event {
             val timestamp = DateTimeUtils.toInstant(java.util.Date(usageEvent.timeStamp))
-            val pm = context.packageManager
             val packageName = attributedPackage(usageEvent)
-            val appName = try {
-                pm.getApplicationLabel(pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA or PackageManager.MATCH_UNINSTALLED_PACKAGES))
-            } catch(e: PackageManager.NameNotFoundException) {
-                "Unknown ($packageName)"
+            val appName = appLabelCache?.get(packageName) ?: run {
+                val pm = context.packageManager
+                try {
+                    val resolved = pm.getApplicationLabel(
+                        pm.getApplicationInfo(packageName, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+                    ).toString()
+                    appLabelCache?.put(packageName, resolved)
+                    resolved
+                } catch (e: PackageManager.NameNotFoundException) {
+                    "Unknown ($packageName)"
+                }
             }
 
             // Construct the data object in an exception-safe manner

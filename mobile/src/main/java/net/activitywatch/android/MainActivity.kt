@@ -25,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.navigation.NavigationView
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import net.activitywatch.android.databinding.ActivityMainBinding
 import net.activitywatch.android.fragments.NativeAction
@@ -128,6 +129,8 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
     private lateinit var dashboardApiKey: String
     private var webUiSchemeFromPage = false
     private var showingWebUi = true
+    private val usageStatsWatcher by lazy { UsageStatsWatcher(applicationContext) }
+    private var resumeImportJob: Job? = null
 
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -236,8 +239,7 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
         applyWebUiChrome(isSystemNightMode())
 
         // Set up alarm to send heartbeats
-        val usw = UsageStatsWatcher(this)
-        usw.setupAlarm()
+        usageStatsWatcher.setupAlarm()
 
         binding.navView.setNavigationItemSelectedListener(this)
         updateCollectionMenu()
@@ -338,10 +340,16 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
 
         // Ensures data is always fresh when app is opened,
         // even if it was up to an hour since the last logging-alarm was triggered.
-        val usw = UsageStatsWatcher(this)
+        // Skip launching a duplicate coroutine/Snackbar while an import from a prior
+        // resume is still running.
+        if (resumeImportJob?.isActive == true) {
+            Log.d(TAG, "Usage import already running on resume; skipping overlapping launch")
+            return
+        }
+        val usw = usageStatsWatcher
         val mode = if (usw.isUsingDiscreteEvents()) "discrete event insertion" else "heartbeat merging"
         Log.i("MainActivity", "Using $mode mode for event tracking")
-        lifecycleScope.launch {
+        resumeImportJob = lifecycleScope.launch {
             var banner: Snackbar? = null
             withDelayedIndicator(
                 IMPORT_INDICATOR_DELAY_MS,
