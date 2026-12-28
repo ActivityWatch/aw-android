@@ -29,6 +29,9 @@ internal class MediaPlaybackSegments<P>(
     private val open = HashMap<P, Segment>()
     private val lastStateKeys = HashMap<P, String>()
 
+    /** True while at least one player has an active playing segment that needs periodic flushing. */
+    val hasOpenSegments: Boolean get() = open.isNotEmpty()
+
     /** Returns true when this observation is a change worth logging. */
     fun observe(player: P, key: String, data: JSONObject, playing: Boolean, now: Instant): Boolean {
         val segment = open[player]

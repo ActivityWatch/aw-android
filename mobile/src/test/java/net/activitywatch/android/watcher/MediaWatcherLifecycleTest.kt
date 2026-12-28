@@ -112,12 +112,29 @@ class MediaWatcherLifecycleTest {
 
     @Test
     fun `quick reconnect keeps polling after the previous teardown runs`() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
+        val session = android.media.session.MediaSession(context, "reconnect-playing")
         try {
+            shadowOf(session.controller).setPackageName(context.packageName)
+            shadowOf(session.controller).setPlaybackState(
+                android.media.session.PlaybackState.Builder()
+                    .setState(android.media.session.PlaybackState.STATE_PLAYING, 0L, 1f)
+                    .build()
+            )
+            shadowOf(session.controller).setMetadata(
+                android.media.MediaMetadata.Builder()
+                    .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Playing Track")
+                    .build()
+            )
+            val sm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as android.media.session.MediaSessionManager
+            shadowOf(sm).addController(session.controller)
+
             val handler = field("handler").get(service) as Handler
             val pollingRunnable = field("pollingRunnable").get(service) as Runnable
             service.onListenerConnected()
             shadowOf(handler.looper).idle()
+            assertTrue(handler.hasCallbacks(pollingRunnable))
 
             // Hold the handler thread so the teardown is still queued when the listener
             // reconnects, as when the system rebinds while the thread is busy writing.
@@ -134,10 +151,11 @@ class MediaWatcherLifecycleTest {
             shadowOf(handler.looper).idle()
 
             assertTrue(
-                "the reconnected listener must still poll",
+                "the reconnected listener must still poll active playback",
                 handler.hasCallbacks(pollingRunnable),
             )
         } finally {
+            session.release()
             service.onDestroy()
         }
     }

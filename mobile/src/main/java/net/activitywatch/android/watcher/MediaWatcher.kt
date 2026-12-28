@@ -71,6 +71,8 @@ class MediaWatcher : NotificationListenerService() {
     // Handler thread only. Set only when the native library can't be loaded, which retrying
     // won't fix; a datastore error while creating the bucket is retried on the next poll.
     private var initFailed = false
+    // Handler thread only. Caches resolved app labels without GET_META_DATA Binder payloads.
+    private val appLabelCache = HashMap<String, String>()
     private val collectionPrefs by lazy { net.activitywatch.android.AWPreferences(this) }
     private var collectionGeneration = 0L
 
@@ -96,13 +98,21 @@ class MediaWatcher : NotificationListenerService() {
 
     private val pauseListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == net.activitywatch.android.AWPreferences.LIVE_COLLECTION_PAUSED) {
-            handler?.post { canCollect() }
+            handler?.post {
+                if (canCollect()) {
+                    pollActiveSessions()
+                }
+                syncPollingSchedule()
+            }
         }
     }
 
-    // Polling mechanism to prevent 60-second cutoffs
+    // Demand-driven polling while at least one session is actively playing (or bucket init
+    // is pending retry), bounding how late a long segment is flushed without waking every
+    // 15s when idle.
     private var handler: android.os.Handler? = null
     private var pollingRunnable: Runnable? = null
+    private var pollingScheduled = false
     private val handlerThread = HandlerThread("MediaWatcher").also { it.start() }
 
     override fun onCreate() {
@@ -120,11 +130,12 @@ class MediaWatcher : NotificationListenerService() {
 
         val localRunnable = object : Runnable {
             override fun run() {
+                pollingScheduled = false
                 if (!connected) return
                 ensureInitialized()
                 pollActiveSessions()
                 // If disconnect() lands while this runs, the teardown it posts removes this.
-                handler?.postDelayed(this, POLL_INTERVAL_MS)
+                syncPollingSchedule()
             }
         }
         pollingRunnable = localRunnable
@@ -195,13 +206,8 @@ class MediaWatcher : NotificationListenerService() {
      */
     private fun registerActiveSessionListener() {
         connected = true
-        // Scheduled here, on the handler thread, rather than in onListenerConnected: a teardown
-        // still queued from a previous disconnect runs first and cancels the old poll, so it
-        // can't also cancel this connection's.
-        pollingRunnable?.let {
-            handler?.removeCallbacks(it)
-            handler?.postDelayed(it, POLL_INTERVAL_MS)
-        }
+        pollingScheduled = false
+        pollingRunnable?.let { handler?.removeCallbacks(it) }
         val componentName = ComponentName(this, MediaWatcher::class.java)
         try {
             activeSessionsListener?.let { existing ->
@@ -221,6 +227,9 @@ class MediaWatcher : NotificationListenerService() {
         } catch (e: SecurityException) {
             Log.e(TAG, "Notification access not granted: ${e.message}")
         }
+        // Arm on the handler thread (after any previous connection's queued teardown) only
+        // when playback is active or bucket setup still needs a retry.
+        syncPollingSchedule()
     }
 
     /**
@@ -258,9 +267,12 @@ class MediaWatcher : NotificationListenerService() {
                 activeCallbacks[token] = callback
                 Log.i(TAG, "Registered callback for ${controller.packageName}")
 
-                readPlayback(controller)
+                // Initial scan only picks up already-playing sessions; avoid fetching
+                // MediaMetadata (and embedded album-art Bitmaps) for idle/paused notifications.
+                readPlayback(controller, onlyPlaying = true)
             }
         }
+        syncPollingSchedule()
     }
 
     /**
@@ -284,6 +296,7 @@ class MediaWatcher : NotificationListenerService() {
                 if (metadata == null) {
                     if (state.state != PlaybackState.STATE_PLAYING) {
                         segments.end(controller.sessionToken, Instant.now())
+                        syncPollingSchedule()
                     }
                     return
                 }
@@ -304,6 +317,7 @@ class MediaWatcher : NotificationListenerService() {
                 activeControllers.remove(token)
                 activeCallbacks.remove(token)?.let { controller.unregisterCallback(it) }
                 segments.end(token, Instant.now())
+                syncPollingSchedule()
                 Log.d(TAG, "Session destroyed for ${controller.packageName}")
             }
         }
@@ -314,19 +328,32 @@ class MediaWatcher : NotificationListenerService() {
     private fun readPlayback(controller: MediaController, onlyPlaying: Boolean = false) {
         if (!connected || !canCollect()) return
         val generation = collectionGeneration
-        val state = controller.playbackState ?: return
+        val state = controller.playbackState
+        if (state == null) {
+            if (onlyPlaying) {
+                segments.end(controller.sessionToken, Instant.now())
+                syncPollingSchedule()
+            }
+            return
+        }
+        // Check playback state before fetching controller.metadata so idle/paused sessions
+        // never parcel MediaMetadata (and embedded album-art Bitmaps) across Binder.
+        if (onlyPlaying && state.state != PlaybackState.STATE_PLAYING) {
+            segments.end(controller.sessionToken, Instant.now())
+            syncPollingSchedule()
+            return
+        }
         val metadata = controller.metadata
         if (!isCurrentObservation(generation)) return
         if (metadata == null) {
             // Some players clear metadata when playback ends.
             if (state.state != PlaybackState.STATE_PLAYING) {
                 segments.end(controller.sessionToken, Instant.now())
+                syncPollingSchedule()
             }
             return
         }
-        if (!onlyPlaying || state.state == PlaybackState.STATE_PLAYING) {
-            handlePlaybackChange(controller, state, metadata, generation)
-        }
+        handlePlaybackChange(controller, state, metadata, generation)
     }
 
     private fun isCurrentObservation(generation: Long): Boolean {
@@ -364,6 +391,7 @@ class MediaWatcher : NotificationListenerService() {
                 // Transitional states (none, connecting, etc.) aren't logged, but they
                 // aren't playback either.
                 segments.end(token, Instant.now())
+                syncPollingSchedule()
                 return
             }
         }
@@ -371,19 +399,11 @@ class MediaWatcher : NotificationListenerService() {
         // Skip events with no useful metadata, ending any playback they replace.
         if (title.isEmpty() && artist.isEmpty()) {
             segments.end(token, Instant.now())
+            syncPollingSchedule()
             return
         }
 
-        // Resolve app name from package
-        val appName = try {
-            val pm = applicationContext.packageManager
-            pm.getApplicationLabel(
-                pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
-            ).toString()
-        } catch (e: PackageManager.NameNotFoundException) {
-            Log.e(TAG, "Application info not found for package: $packageName", e)
-            packageName
-        }
+        val appName = resolveAppLabel(packageName)
 
         // Build event data
         val data = JSONObject().apply {
@@ -400,6 +420,7 @@ class MediaWatcher : NotificationListenerService() {
         // Don't admit metadata read before a pause into a fresh post-resume segment.
         if (!isCurrentObservation(generation)) return
         val changed = segments.observe(token, eventKey, data, playbackState == "playing", Instant.now())
+        syncPollingSchedule()
         // Titles and artists are private listening history: log them only when enabled with
         //   adb shell setprop log.tag.MediaWatcher DEBUG
         if (changed && Log.isLoggable(TAG, Log.DEBUG)) {
@@ -407,11 +428,48 @@ class MediaWatcher : NotificationListenerService() {
         }
     }
 
+    private fun resolveAppLabel(packageName: String): String {
+        appLabelCache[packageName]?.let { return it }
+        return try {
+            val pm = applicationContext.packageManager
+            val resolved = pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+            if (appLabelCache.size >= 128) appLabelCache.clear()
+            appLabelCache[packageName] = resolved
+            resolved
+        } catch (e: PackageManager.NameNotFoundException) {
+            Log.e(TAG, "Application info not found for package: $packageName", e)
+            packageName
+        }
+    }
+
+    private fun shouldPoll(): Boolean =
+        connected && (
+            (ri == null && !initFailed) ||
+                (!collectionPrefs.isLiveCollectionPaused() && segments.hasOpenSegments)
+        )
+
+    private fun syncPollingSchedule() {
+        val h = handler ?: return
+        val runnable = pollingRunnable ?: return
+        val wantPoll = shouldPoll()
+        if (wantPoll && !pollingScheduled) {
+            pollingScheduled = true
+            h.postDelayed(runnable, POLL_INTERVAL_MS)
+        } else if (!wantPoll && pollingScheduled) {
+            pollingScheduled = false
+            h.removeCallbacks(runnable)
+        }
+    }
+
     private fun pollActiveSessions() {
-        if (!canCollect()) return
+        if (!canCollect()) {
+            syncPollingSchedule()
+            return
+        }
         for (controller in activeControllers.values) {
             readPlayback(controller, onlyPlaying = true)
         }
+        syncPollingSchedule()
     }
 
     // Called on the main thread. Teardown runs on the handler thread, after any session scan
@@ -428,7 +486,9 @@ class MediaWatcher : NotificationListenerService() {
     // Handler thread only. Ends at [disconnectedAt] whatever is still playing.
     private fun unregisterAllCallbacks(disconnectedAt: Instant) {
         connected = false
+        pollingScheduled = false
         pollingRunnable?.let { handler?.removeCallbacks(it) }
+        appLabelCache.clear()
         // Remove the active sessions listener to prevent leaks
         activeSessionsListener?.let { listener ->
             sessionManager?.removeOnActiveSessionsChangedListener(listener)
