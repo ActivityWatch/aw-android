@@ -527,6 +527,7 @@ class WebUIFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        webView?.onResume()
         // Recreating during an async write restores waiting items with no in-flight picker,
         // and an export that finished while the app was in the background waits too. Resume
         // them here; if a picker is still open, inFlight is set. Not in onStart(): the
@@ -535,6 +536,11 @@ class WebUIFragment : Fragment() {
         if (exportQueue.inFlight == null) {
             launchNextExportPicker()
         }
+    }
+
+    override fun onPause() {
+        webView?.onPause()
+        super.onPause()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -820,14 +826,40 @@ class WebUIFragment : Fragment() {
         webView?.goBack()
     }
 
+    /**
+     * Navigates the live embedded SPA to [url] in-place instead of replacing the fragment
+     * and cold-reloading Chromium + Vue bundles on drawer route switches.
+     */
+    fun navigateToUrl(url: String) {
+        (arguments ?: Bundle().also { arguments = it }).putString(ARG_URL, url)
+        closeWebMenu()
+        val target = webView ?: return
+        if (target.url == url && !reloadPolicy.currentLoadFailed) return
+        reloadHandler.removeCallbacks(reloadRunnable)
+        target.loadUrl(url)
+    }
+
     override fun onDestroyView() {
         reloadHandler.removeCallbacks(reloadRunnable)
         reloadHandler.removeCallbacks(themeSettleFailsafe)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        val viewToDestroy = webView
         webView = null
         nativeBridgeReply = null
         webMenuState.onPageStarted()
+        if (viewToDestroy != null) {
+            (viewToDestroy.parent as? ViewGroup)?.removeView(viewToDestroy)
+            viewToDestroy.stopLoading()
+            viewToDestroy.removeJavascriptInterface("Android")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(viewToDestroy, NATIVE_BRIDGE_JS_OBJECT)
+            }
+            viewToDestroy.setDownloadListener(null)
+            viewToDestroy.webChromeClient = null
+            viewToDestroy.webViewClient = WebViewClient()
+            viewToDestroy.destroy()
+        }
         super.onDestroyView()
     }
 

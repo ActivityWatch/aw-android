@@ -20,7 +20,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
-import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.navigation.NavigationView
@@ -310,7 +309,13 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
 
     private fun showWebUi(url: String, replace: Boolean) {
         showingWebUi = true
-        val fragment = WebUIFragment.newInstance(authenticatedUrl(url))
+        val targetUrl = authenticatedUrl(url)
+        val existing = supportFragmentManager.findFragmentById(R.id.fragment_container) as? WebUIFragment
+        if (replace && existing != null) {
+            existing.navigateToUrl(targetUrl)
+            return
+        }
+        val fragment = WebUIFragment.newInstance(targetUrl)
         val transaction = supportFragmentManager.beginTransaction()
         if (replace) {
             transaction.replace(R.id.fragment_container, fragment)
@@ -435,62 +440,26 @@ class MainActivity : AppCompatActivity(), NavigationView.OnNavigationItemSelecte
     }
 
     override fun onNavigationItemSelected(item: MenuItem): Boolean {
-        var fragmentClass: Class<out Fragment>? = null
-        var url: String? = null
-
         // Handle navigation view item clicks here.
         when (item.itemId) {
             R.id.nav_pause_live_collection -> toggleLiveCollection()
             R.id.nav_dashboard -> {
-                fragmentClass = TestFragment::class.java
+                showingWebUi = false
+                if (shouldResetChromeForNativeDestination(false)) {
+                    webUiSchemeFromPage = false
+                    applyWebUiChrome(false)
+                }
+                supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, TestFragment())
+                    .commit()
             }
-            R.id.nav_activity -> {
-                fragmentClass = WebUIFragment::class.java
-                url = authenticatedUrl(activityViewUrlForDevice())
-            }
-            R.id.nav_buckets -> {
-                fragmentClass = WebUIFragment::class.java
-                url = authenticatedUrl("$baseURL/#/buckets/")
-            }
-            R.id.nav_settings -> {
-                fragmentClass = WebUIFragment::class.java
-                url = authenticatedUrl("$baseURL/#/settings/")
-            }
-            R.id.nav_auth_settings -> {
-                startActivity(Intent(this, AuthSettingsActivity::class.java))
-            }
-            R.id.nav_sync_settings -> {
-                startActivity(Intent(this, SyncSettingsActivity::class.java))
-            }
-            R.id.nav_share -> {
-                openDashboardInBrowser()
-            }
-            R.id.nav_send -> {
-                openBugReport()
-            }
-        }
-
-        val fragment: Fragment? = try {
-            if (fragmentClass === WebUIFragment::class.java && url != null) {
-                WebUIFragment.newInstance(url)
-            } else {
-                fragmentClass?.newInstance()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-
-        if(fragment != null) {
-            val isWebUi = fragment is WebUIFragment
-            showingWebUi = isWebUi
-            if (shouldResetChromeForNativeDestination(isWebUi)) {
-                webUiSchemeFromPage = false
-                applyWebUiChrome(false)
-            }
-            // Insert the fragment by replacing any existing fragment
-            val fragmentManager = supportFragmentManager
-            fragmentManager.beginTransaction().replace(R.id.fragment_container, fragment).commit()
+            R.id.nav_activity -> showWebUi(activityViewUrlForDevice(), replace = true)
+            R.id.nav_buckets -> showWebUi("$baseURL/#/buckets/", replace = true)
+            R.id.nav_settings -> showWebUi("$baseURL/#/settings/", replace = true)
+            R.id.nav_auth_settings -> startActivity(Intent(this, AuthSettingsActivity::class.java))
+            R.id.nav_sync_settings -> startActivity(Intent(this, SyncSettingsActivity::class.java))
+            R.id.nav_share -> openDashboardInBrowser()
+            R.id.nav_send -> openBugReport()
         }
 
         binding.drawerLayout.closeDrawer(GravityCompat.START)
