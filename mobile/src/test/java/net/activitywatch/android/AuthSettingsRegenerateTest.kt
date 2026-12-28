@@ -122,14 +122,30 @@ class AuthSettingsRegenerateTest {
     fun restartButtonEndsTheProcessAndOpensTheDashboard() {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).grantPermissions("${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val commitEvents = AuthSettingsActivity.commitEvents
+        val committing = CountDownLatch(1)
+        val finishCommit = CountDownLatch(1)
+        AuthSettingsActivity.commitEvents = {
+            committing.countDown()
+            finishCommit.await(4, TimeUnit.SECONDS)
+        }
         val controller = Robolectric.buildActivity(AuthSettingsActivity::class.java).setup()
         try {
             controller.get().findViewById<Button>(R.id.btn_restart_app).performClick()
+            awaitMain { committing.count == 0L }
+            ShadowLooper.idleMainLooper()
+            assertFalse(
+                "events that are not committed yet are lost when the process ends",
+                ShadowProcess.wasKilled(Process.myPid()),
+            )
+            finishCommit.countDown()
             awaitMain { ShadowProcess.wasKilled(Process.myPid()) }
             val started = shadowOf(context).nextStartedActivity
             assertEquals(MainActivity::class.java.name, started.component?.className)
         } finally {
             controller.pause().stop().destroy()
+            finishCommit.countDown()
+            AuthSettingsActivity.commitEvents = commitEvents
             ShadowProcess.clearKilledProcesses()
         }
     }

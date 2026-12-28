@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.os.Process
+import android.util.Log
 import android.view.MenuItem
 import android.view.View
 import android.widget.Button
@@ -23,10 +24,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Ends this process and opens the dashboard in a new one.
@@ -124,7 +127,23 @@ class AuthSettingsActivity : AppCompatActivity() {
         }
 
         // Queued behind saves that are still running, so the new process reads the last one.
-        btnRestart.setOnClickListener { launchAuthAction { restartApp(this) } }
+        btnRestart.setOnClickListener {
+            btnRestart.isEnabled = false
+            launchAuthAction {
+                // A commit that hangs or fails must not keep the user from restarting. The
+                // blocking call can't be cancelled, so only the wait for it is limited.
+                val commit = authScope.async(Dispatchers.IO) {
+                    try {
+                        commitEvents(applicationContext)
+                    } catch (e: Throwable) {
+                        // Throwable: a missing native library is an UnsatisfiedLinkError.
+                        Log.w(TAG, "Restarting without committing events", e)
+                    }
+                }
+                withTimeoutOrNull(COMMIT_TIMEOUT_MS) { commit.await() }
+                restartApp(this)
+            }
+        }
 
         btnRegenerate.setOnClickListener {
             val generation = ++toggleGeneration
@@ -293,6 +312,12 @@ class AuthSettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "AuthSettingsActivity"
+        private const val COMMIT_TIMEOUT_MS = 5_000L
+
+        @VisibleForTesting
+        internal var commitEvents: (Context) -> Unit = { RustInterface(it).commitEvents() }
+
         // One queue and one scope for the whole process: the state they protect
         // (config.toml plus the dashboard preference) is shared, and a save started by
         // a closed screen must not interleave with a save from a reopened one. Two

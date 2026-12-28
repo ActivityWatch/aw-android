@@ -204,6 +204,17 @@ class RustInterface(context: Context? = null) {
     external fun migrateHostname(hostname: String): String
     external fun migrateWatcherAndroidBucketNames(): String
 
+    /**
+     * Commits the events the datastore has accepted but not yet written.
+     *
+     * It keeps them in an open transaction for up to 15 seconds, and they are lost if the
+     * process is killed. Writing a setting commits that transaction before it returns.
+     */
+    internal fun commitEvents() {
+        val response = setSetting("androidLastRestart", JSONObject.quote(Instant.now().toString()))
+        writeErrorOf(response)?.let { Log.w(TAG, "Could not commit events: $it") }
+    }
+
     fun sayHello(to: String): String {
         return greeting(to)
     }
