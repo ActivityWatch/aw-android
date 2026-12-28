@@ -5,12 +5,16 @@ import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.os.PowerManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import net.activitywatch.android.R
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -115,5 +119,69 @@ class CategoryTimeWidgetAlarmTest {
             "Newly added widget must retain its periodic alarm after concurrent finish callback",
             hasPeriodicWidgetAlarm(),
         )
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun schedulePeriodicUpdates_usesNonWakeupOneShotAlarmEvenWithoutExactPermission() {
+        val alarmManager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(false)
+        try {
+            CategoryTimeWidgetProvider.schedulePeriodicUpdates(app)
+
+            val scheduled = shadowOf(alarmManager).scheduledAlarms.singleOrNull { alarm ->
+                shadowOf(alarm.operation).savedIntent.action == ACTION_PERIODIC_UPDATE
+            }
+            assertNotNull("Expected a periodic widget alarm to be scheduled", scheduled)
+            assertEquals(
+                "Periodic widget alarm must not wake the CPU during sleep/Doze",
+                AlarmManager.ELAPSED_REALTIME,
+                scheduled!!.type,
+            )
+            assertEquals(
+                "Fallback must use a one-shot alarm rather than re-arming setInexactRepeating each tick",
+                0L,
+                scheduled.interval,
+            )
+        } finally {
+            org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        }
+    }
+
+    @Test
+    @Config(shadows = [WidgetFailureCleanupTest.WidgetManager::class])
+    fun periodicBroadcastWhileScreenOffSkipsUpdateAndReconcilesAlarm() {
+        DatastoreStartupForWidgetTest.ensureReady(app)
+        CategoryTimeWidgetProvider.cancelPeriodicUpdates(app)
+        assertFalse(hasPeriodicWidgetAlarm())
+
+        val widgetShadow = org.robolectric.shadow.api.Shadow.extract<WidgetFailureCleanupTest.WidgetManager>(
+            AppWidgetManager.getInstance(app)
+        )
+        widgetShadow.writes.clear()
+
+        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        shadowOf(powerManager).setIsInteractive(false)
+
+        CategoryTimeWidgetProvider().onReceive(
+            app,
+            Intent(app, CategoryTimeWidgetProvider::class.java).apply {
+                action = ACTION_PERIODIC_UPDATE
+            },
+        )
+        // Give any mistakenly-spawned IO update pass time to touch AppWidgetManager.
+        Thread.sleep(100)
+
+        assertTrue("Screen-off periodic tick must not render or update widgets", widgetShadow.writes.isEmpty())
+        assertTrue(
+            "Screen-off tick must still re-arm the next non-wakeup periodic alarm for placed widgets",
+            hasPeriodicWidgetAlarm(),
+        )
+    }
+
+    private object DatastoreStartupForWidgetTest {
+        fun ensureReady(context: Context) {
+            net.activitywatch.android.DatastoreStartup.start(context)
+        }
     }
 }

@@ -7,6 +7,8 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
@@ -68,6 +70,15 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
                 ) { requestUpdate(context, refreshUsage = true) }
             }
             ACTION_PERIODIC_UPDATE -> {
+                if (!isDeviceInteractive(context)) {
+                    Log.d(TAG, "Skipping periodic widget update while display is non-interactive")
+                    try {
+                        reconcilePeriodicUpdates(context)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Could not reschedule the periodic widget update", e)
+                    }
+                    return
+                }
                 Log.d(TAG, "Periodic update triggered by AlarmManager")
                 val pendingResult = goAsync()
                 AsyncBroadcast.launch(
@@ -179,29 +190,38 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
             )
         }
 
+        internal fun isDeviceInteractive(context: Context): Boolean =
+            context.getSystemService(PowerManager::class.java)?.isInteractive != false
+
         fun schedulePeriodicUpdates(context: Context) {
             synchronized(alarmLock) {
                 val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
                 val pendingIntent = getUpdateIntent(context)
+                val triggerAt = SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS
 
-                // Start exact alarm that fires once
-                try {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
-                        pendingIntent
-                    )
-                    Log.d(TAG, "Scheduled exact AlarmManager update in 5 minutes")
-                } catch (e: SecurityException) {
-                    // In Android 14+, SCHEDULE_EXACT_ALARM might be revoked by user
-                    Log.e(TAG, "Cannot schedule exact alarm without permission, falling back to inexact", e)
-                    alarmManager.setInexactRepeating(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        SystemClock.elapsedRealtime() + UPDATE_INTERVAL_MS,
-                        UPDATE_INTERVAL_MS,
-                        pendingIntent
-                    )
+                // Non-wakeup ELAPSED_REALTIME: never wake a sleeping/Doze CPU while the screen
+                // is off; Android delivers a due alarm on the next wakeup.
+                val canScheduleExact =
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+                if (canScheduleExact) {
+                    try {
+                        alarmManager.setExact(
+                            AlarmManager.ELAPSED_REALTIME,
+                            triggerAt,
+                            pendingIntent,
+                        )
+                        Log.d(TAG, "Scheduled exact non-wakeup widget update in 5 minutes")
+                        return
+                    } catch (e: SecurityException) {
+                        Log.w(TAG, "Exact alarm denied; falling back to inexact one-shot alarm", e)
+                    }
                 }
+                alarmManager.set(
+                    AlarmManager.ELAPSED_REALTIME,
+                    triggerAt,
+                    pendingIntent,
+                )
+                Log.d(TAG, "Scheduled inexact non-wakeup widget update in 5 minutes")
             }
         }
 
