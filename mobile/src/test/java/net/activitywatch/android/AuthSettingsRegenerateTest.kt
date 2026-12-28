@@ -117,6 +117,12 @@ class AuthSettingsRegenerateTest {
         RustInterface.serverApiKey = null
         RustInterface.serverStarted = false
         assertEquals("Authentication is enabled" to View.GONE, openScreen())
+
+        // An empty key is no key: the server enforces nothing either way.
+        RustInterface.serverStarted = true
+        assertTrue(ConfigManager(context).clearApiKey())
+        RustInterface.serverApiKey = ""
+        assertEquals("Authentication is disabled" to View.GONE, openScreen())
     }
 
     @Test
@@ -137,6 +143,10 @@ class AuthSettingsRegenerateTest {
             // A refresh queued behind the restart must not make the screen editable again.
             controller.pause().resume()
             ShadowLooper.idleMainLooper()
+            assertEquals(
+                "Restarting ActivityWatch…",
+                controller.get().findViewById<TextView>(R.id.tv_status).text.toString(),
+            )
             for (id in listOf(R.id.btn_regenerate_key, R.id.switch_auth_enabled, R.id.btn_restart_app)) {
                 assertFalse(
                     "a change made now would be lost when the process ends",

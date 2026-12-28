@@ -179,7 +179,7 @@ class RustInterface(context: Context? = null) {
          * now in config.toml. Until the app restarts, whoever sends the saved key gets a 401.
          */
         internal fun isRestartNeededFor(savedKey: String?): Boolean =
-            serverStarted && savedKey != serverApiKey
+            serverStarted && savedKey.orEmpty() != serverApiKey.orEmpty()
 
         // One for the whole process, like the datastore it reports on, so that a run of
         // failures outlives the RustInterface instances that write during it.

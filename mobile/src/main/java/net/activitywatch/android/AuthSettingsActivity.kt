@@ -299,6 +299,11 @@ class AuthSettingsActivity : AppCompatActivity() {
 
     /** Says whether [savedKey] is in effect, and offers a restart when it isn't yet. */
     private fun showStatus(savedKey: String?) {
+        // A refresh queued before Restart was tapped still lands afterwards.
+        if (restarting) {
+            tvStatus.text = "Restarting ActivityWatch…"
+            return
+        }
         val state = if (savedKey.isNullOrEmpty()) "disabled" else "enabled"
         val restartNeeded = RustInterface.isRestartNeededFor(savedKey)
         tvStatus.text =
