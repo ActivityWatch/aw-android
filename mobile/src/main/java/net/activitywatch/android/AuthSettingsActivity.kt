@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import net.activitywatch.android.watcher.MediaWatcher
 
 /**
  * Ends this process and opens the dashboard in a new one.
@@ -73,6 +74,8 @@ class AuthSettingsActivity : AppCompatActivity() {
     // Bumped on every user toggle or regeneration. An action that had to wait for the
     // mutex must not write the switch back if a newer action expressed another intent.
     private var toggleGeneration = 0
+
+    private var isRestarting = false
 
     private val isScreenGone: Boolean
         get() = isFinishing || isDestroyed
@@ -128,7 +131,11 @@ class AuthSettingsActivity : AppCompatActivity() {
 
         // Queued behind saves that are still running, so the new process reads the last one.
         btnRestart.setOnClickListener {
+            // Nothing may be queued behind the restart: the process would end before it runs.
+            isRestarting = true
             btnRestart.isEnabled = false
+            btnRegenerate.isEnabled = false
+            switchAuthEnabled.isEnabled = false
             launchAuthAction {
                 // A commit that hangs or fails must not keep the user from restarting. The
                 // blocking call can't be cancelled, so only the wait for it is limited.
@@ -277,7 +284,7 @@ class AuthSettingsActivity : AppCompatActivity() {
             if (isScreenGone) return@launchAuthAction
             // A queued Regenerate can supersede the initial read before the switch
             // is enabled. The state has loaded, even when its rendering is stale.
-            switchAuthEnabled.isEnabled = true
+            switchAuthEnabled.isEnabled = !isRestarting
             if (generation == toggleGeneration) applyAuthToUI(auth)
         }
     }
@@ -294,7 +301,7 @@ class AuthSettingsActivity : AppCompatActivity() {
 
     private fun applyAuthToUI(auth: ConfigManager.AuthConfig) {
         // The first applied state is the saved one; from here taps are meaningful.
-        switchAuthEnabled.isEnabled = true
+        switchAuthEnabled.isEnabled = !isRestarting
         showStatus(auth.apiKey)
         if (auth.isEnabled) {
             tvApiKey.text = auth.apiKey
@@ -316,7 +323,10 @@ class AuthSettingsActivity : AppCompatActivity() {
         private const val COMMIT_TIMEOUT_MS = 5_000L
 
         @VisibleForTesting
-        internal var commitEvents: (Context) -> Unit = { RustInterface(it).commitEvents() }
+        internal var commitEvents: (Context) -> Unit = {
+            MediaWatcher.saveOpenPlayback()
+            RustInterface(it).commitEvents()
+        }
 
         // One queue and one scope for the whole process: the state they protect
         // (config.toml plus the dashboard preference) is shared, and a save started by

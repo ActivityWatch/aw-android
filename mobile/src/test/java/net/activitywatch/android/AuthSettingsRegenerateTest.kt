@@ -133,7 +133,15 @@ class AuthSettingsRegenerateTest {
         try {
             controller.get().findViewById<Button>(R.id.btn_restart_app).performClick()
             awaitMain { committing.count == 0L }
+            // A refresh queued behind the restart must not make the screen editable again.
+            controller.pause().resume()
             ShadowLooper.idleMainLooper()
+            for (id in listOf(R.id.btn_regenerate_key, R.id.switch_auth_enabled, R.id.btn_restart_app)) {
+                assertFalse(
+                    "a change made now would be lost when the process ends",
+                    controller.get().findViewById<View>(id).isEnabled,
+                )
+            }
             assertFalse(
                 "events that are not committed yet are lost when the process ends",
                 ShadowProcess.wasKilled(Process.myPid()),
