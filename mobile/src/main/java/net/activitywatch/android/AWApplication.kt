@@ -14,6 +14,9 @@ class AWApplication : Application() {
         // Without this, Theme.AppCompat.Light keeps the Activity in light mode and
         // WebView always sees prefers-color-scheme: light (aw-android#300).
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+        // Configure process-wide native env vars before any worker thread calls
+        // Rust/SQLite getenv() (POSIX setenv() is not thread-safe).
+        NativeRuntime.initProcessEnv(this)
         // Before any component can construct a RustInterface; see DatastoreStartup.
         DatastoreStartup.start(this)
     }
