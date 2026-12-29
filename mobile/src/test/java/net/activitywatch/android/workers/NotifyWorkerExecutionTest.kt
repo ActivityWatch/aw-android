@@ -34,6 +34,8 @@ class NotifyWorkerExecutionTest {
         private val setting: String,
         private val failIngest: Boolean = false,
         private val startOfDay: String = "4",
+        private val category: String = "Work",
+        private val seconds: Int = 120,
     ) : NotifyBackend {
         val calls = mutableListOf<String>()
         var queriedTimeperiod: String? = null
@@ -50,7 +52,7 @@ class NotifyWorkerExecutionTest {
         override fun androidQuery(timeperiod: String): String {
             calls += "query"
             queriedTimeperiod = timeperiod
-            return """[{"cat_events":[{"duration":120,"data":{"${'$'}category":["Work"]}}]}]"""
+            return """[{"cat_events":[{"duration":$seconds,"data":{"${'$'}category":["$category"]}}]}]"""
         }
 
         override fun ingestLatestUsage() {
@@ -129,6 +131,25 @@ class NotifyWorkerExecutionTest {
             assertEquals(setting, listOf("server", "aw-notify"), backend.calls)
             assertEquals(setting, 0, notificationCount())
         }
+    }
+
+    @Test
+    fun freshInstallSuggestionFiresOnceAndNamesTheUsersLimit() {
+        val migrated = org.json.JSONObject(notifyOptInMigrationValue("null", false)!!)
+        val disabled = FakeBackend(migrated.toString(), category = "Media", seconds = 2700)
+        assertEquals(ListenableWorker.Result.success(), runWorker(disabled))
+        assertEquals(0, notificationCount())
+        val enabled = FakeBackend(migrated.put("enabled", true).toString(), category = "Media", seconds = 2700)
+        assertEquals(ListenableWorker.Result.success(), runWorker(enabled))
+        assertEquals(1, notificationCount())
+        val manager = RuntimeEnvironment.getApplication()
+            .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notification = shadowOf(manager).allNotifications.single()
+        assertEquals("You set a 45-minute limit for Media. You're at 45 minutes.",
+            notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+        manager.cancelAll()
+        assertEquals(ListenableWorker.Result.success(), runWorker(enabled))
+        assertEquals(0, notificationCount())
     }
 
     @Test

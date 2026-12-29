@@ -150,7 +150,7 @@ class NotifyWorkerTest {
             val migrated = JSONObject(notifyOptInMigrationValue("null", isUpgrade)!!)
             val alerts = migrated.optJSONArray("alerts")
             assertTrue("migrated config must include an alerts array (isUpgrade=$isUpgrade)", alerts != null)
-            assertEquals("only upgrades get alerts they did not choose", isUpgrade, alerts!!.length() > 0)
+            assertTrue(alerts!!.length() > 0)
             for (i in 0 until alerts.length()) {
                 val alert = alerts.getJSONObject(i)
                 assertTrue(alert.opt("category") is String && alert.getString("category").isNotEmpty())
@@ -168,7 +168,7 @@ class NotifyWorkerTest {
     /**
      * The migration stores the alerts, and stored alerts replace the built-in ones. So the
      * stored list has to hold every alert that fired before for an upgraded install. A
-     * fresh install has none until the user adds one, also after turning notifications on.
+     * fresh install instead gets one editable Media/45-minute daily suggestion.
      */
     @Test
     fun notifyOptInMigration_onlyUpgradesKeepTheBuiltInAlerts() {
@@ -181,7 +181,7 @@ class NotifyWorkerTest {
         val fresh = notifyOptInMigrationValue("null", isUpgrade = false)!!
         assertEquals(emptyList<CategoryAlert>(), alertsFromSetting(fresh))
         val turnedOn = JSONObject(fresh).put("enabled", true).toString()
-        assertEquals(emptyList<CategoryAlert>(), alertsFromSetting(turnedOn))
+        assertEquals(listOf(CategoryAlert("Media", "Media", listOf(45))), alertsFromSetting(turnedOn))
     }
 
     @Test
