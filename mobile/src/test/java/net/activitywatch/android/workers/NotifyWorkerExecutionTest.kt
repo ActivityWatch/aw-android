@@ -11,6 +11,7 @@ import java.util.concurrent.Executors
 import net.activitywatch.android.AWPreferences
 import org.junit.Before
 import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +35,8 @@ class NotifyWorkerExecutionTest {
         private val setting: String,
         private val failIngest: Boolean = false,
         private val startOfDay: String = "4",
+        private val queryResult: String =
+            """[{"cat_events":[{"duration":120,"data":{"${'$'}category":["Work"]}}]}]""",
     ) : NotifyBackend {
         val calls = mutableListOf<String>()
         var queriedTimeperiod: String? = null
@@ -50,7 +53,7 @@ class NotifyWorkerExecutionTest {
         override fun androidQuery(timeperiod: String): String {
             calls += "query"
             queriedTimeperiod = timeperiod
-            return """[{"cat_events":[{"duration":120,"data":{"${'$'}category":["Work"]}}]}]"""
+            return queryResult
         }
 
         override fun ingestLatestUsage() {
@@ -182,5 +185,27 @@ class NotifyWorkerExecutionTest {
         assertEquals(ListenableWorker.Result.success(), runWorker(backend))
         assertEquals(listOf("server", "aw-notify", "ingest", "startOfDay", "query"), backend.calls)
         assertEquals(1, notificationCount())
+    }
+
+    @Test
+    fun queryErrorObjectRetriesInsteadOfReportingZeroTime() {
+        // androidQuery reports a failure as an object with an error key (#431).
+        val backend = FakeBackend(
+            """{"enabled":true,"alerts":[{"category":"Work","thresholds_minutes":[1]}]}""",
+            queryResult = """{"error":"Something went wrong when trying to query"}""",
+        )
+        assertEquals(ListenableWorker.Result.retry(), runWorker(backend))
+        assertEquals(listOf("server", "aw-notify", "ingest", "startOfDay", "query"), backend.calls)
+        assertEquals(0, notificationCount())
+    }
+
+    @Test
+    fun parseCategorySecondsRejectsQueryErrorObject() {
+        try {
+            parseCategorySeconds("""{"error":"x"}""")
+            fail("expected the query error to be thrown")
+        } catch (e: IllegalStateException) {
+            assertEquals("androidQuery failed: x", e.message)
+        }
     }
 }
