@@ -251,9 +251,9 @@ jobs:
 
           # A text written for the people who read the store page wins over one
           # generated from commit titles. It is named after the version, because
-          # the versionCode is only known here.
+          # the versionCode is only known here. An empty file counts as no file.
           WRITTEN="fastlane/whats-new/${{ inputs.version }}.txt"
-          if [ -f "$WRITTEN" ]; then
+          if [ -s "$WRITTEN" ]; then
             cp "$WRITTEN" "$CHANGELOG"
           fi
 
