@@ -791,11 +791,19 @@ class WebUIFragment : Fragment() {
         }
         nativeBridgeReply = replyProxy
         when (val parsed = parseNativeBridgeMessage(message.data)) {
-            NativeBridgeMessage.Hello -> replyProxy.postMessage(nativeCapabilitiesMessage())
+            NativeBridgeMessage.Hello -> refreshNativeCapabilities()
             is NativeBridgeMessage.Action -> if (isAdded) listener?.onNativeAction(parsed.action)
             is NativeBridgeMessage.Menu -> webMenuState.onMenuMessage(parsed.open)
             null -> Log.w(TAG, "Ignoring malformed native bridge message")
         }
+    }
+
+    /** (Re)send the actions the page may offer; a no-op until the page said hello. */
+    fun refreshNativeCapabilities() {
+        val context = context ?: return
+        nativeBridgeReply?.postMessage(
+            nativeCapabilitiesMessage(AWPreferences(context).isLiveCollectionPaused()),
+        )
     }
 
     fun isWebMenuOpen(): Boolean = webMenuState.open

@@ -17,7 +17,8 @@ import java.net.URI
  * - page -> native `{"type":"hello"}`: native replies with
  *   `{"type":"capabilities","version":1,"actions":[...]}`. The page shows
  *   native menu entries only after this reply, so ordinary browsers and older
- *   Android builds never show actions they cannot perform.
+ *   Android builds never show actions they cannot perform. Native sends it
+ *   again when the set changes (pause/resume logging).
  * - page -> native `{"type":"action","action":"sync-settings"}`: run one of
  *   the allowlisted [NativeAction]s. There is no generic URL/Intent action.
  * - page -> native `{"type":"menu","open":true}`: the shared menu opened or
@@ -30,7 +31,9 @@ internal const val NATIVE_BRIDGE_VERSION = 1
 enum class NativeAction(val wireName: String) {
     SYNC_SETTINGS("sync-settings"),
     AUTH_SETTINGS("auth-settings"),
-    OPEN_IN_BROWSER("open-in-browser");
+    OPEN_IN_BROWSER("open-in-browser"),
+    PAUSE_LOGGING("pause-logging"),
+    RESUME_LOGGING("resume-logging");
 
     companion object {
         fun fromWireName(name: String): NativeAction? = entries.firstOrNull { it.wireName == name }
@@ -59,11 +62,15 @@ internal fun parseNativeBridgeMessage(data: String?): NativeBridgeMessage? {
     }
 }
 
-internal fun nativeCapabilitiesMessage(): String = JSONObject()
-    .put("type", "capabilities")
-    .put("version", NATIVE_BRIDGE_VERSION)
-    .put("actions", JSONArray(NativeAction.entries.map { it.wireName }))
-    .toString()
+/** Lists only the logging action that applies: pause while logging, resume while paused. */
+internal fun nativeCapabilitiesMessage(loggingPaused: Boolean): String {
+    val hidden = if (loggingPaused) NativeAction.PAUSE_LOGGING else NativeAction.RESUME_LOGGING
+    return JSONObject()
+        .put("type", "capabilities")
+        .put("version", NATIVE_BRIDGE_VERSION)
+        .put("actions", JSONArray(NativeAction.entries.filter { it != hidden }.map { it.wireName }))
+        .toString()
+}
 
 internal fun nativeCloseMenuMessage(): String = JSONObject().put("type", "close-menu").toString()
 

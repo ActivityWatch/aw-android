@@ -8,7 +8,8 @@ import org.junit.Test
 class ForegroundSessionsTest {
     private val hour = 60 * 60 * 1000L
 
-    private fun event(type: Int, time: Long, pkg: String = "") = UsageEvent(type, time, pkg, "")
+    private fun event(type: Int, time: Long, pkg: String = "", cls: String = "") =
+        UsageEvent(type, time, pkg, cls)
 
     private fun parse(vararg events: UsageEvent) =
         parseForegroundSessions(events.toList()) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
@@ -145,6 +146,277 @@ class ForegroundSessionsTest {
     }
 
     @Test
+    fun stoppedWithoutPauseEndsTheSession() {
+        // Work-profile UsageEvents record only ACTIVITY_STOPPED when an app is closed
+        // (ActivityWatch/aw-android#475 export, 2026-12-20).
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "vk.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 60_000L, "vk", "vk.Main"),
+        )
+        assertEquals(listOf(Triple("vk", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedForAnotherAppIsIgnored() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 60_000L, "mail", "mail.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 65_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 90_000L, "mail", "mail.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 60_000L), Triple("mail", 60_000L, 90_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun stoppedForOneOfTwoActivitiesKeepsTheSessionOpen() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "chat", "chat.Conversation"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 40_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 60_000L, "chat", "chat.Conversation"),
+        )
+        assertEquals(listOf(Triple("chat", 0L, 60_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedThenResumeOfTheSameClassSplitsRatherThanTruncates() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 10_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 30_000L, "chat", "chat.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 20_000L, 30_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStoppedOfAnEarlierActivityDoesNotCloseTheLiveSession() {
+        // P1-1 from the old heuristic: a lifecycle event for the old activity must not
+        // truncate the session of the activity that just resumed.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 29_900L, "vk", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "vk", "Chat"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 30_300L, "vk", "Main"),
+            ),
+            openSessionEnd = 3_600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("vk", 0L, 29_900L), Triple("vk", 30_000L, 3_600_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayFromStoredSessionStartKeepsTheStoppedClose() {
+        // P1-2 from the old heuristic: the close is a real event, so replaying the raw
+        // history from the stored session start reproduces the same split.
+        val raw = listOf(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "vk", "Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 300_000L, "vk", "Main"),
+        )
+        val replay = parseForegroundSessions(
+            raw + event(UsageEvents.Event.ACTIVITY_RESUMED, 1_200_000L, "vk", "Main"),
+            openSessionEnd = 3_600_000L,
+            storedSessionStart = 0L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("vk", 0L, 300_000L), Triple("vk", 1_200_000L, 3_600_000L)),
+            replay,
+        )
+    }
+
+    @Test
+    fun workProfileExportEndsSessionsAtStoppedNotAtTheNextResume() {
+        // Real ActivityWatch/aw-android#475 capture (2026-12-20, work profile user 10),
+        // milliseconds relative to 01:24:06.008Z. AW was left for the personal profile
+        // (PAUSED + STOPPED), then closed (STOPPED only); VK was closed (STOPPED only).
+        val t = 0L
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.DEVICE_STARTUP, t + 2_392L, "android"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 2_395L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, t + 70_908L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 71_188L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 137_632L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 202_836L, "net.activitywatch.android.debug", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 205_231L, "com.vkontakte.android", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, t + 271_223L, "com.vkontakte.android", "MainActivity"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, t + 274_085L, "net.activitywatch.android.debug", "MainActivity"),
+            ),
+            openSessionEnd = t + 278_472L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(
+                Triple("net.activitywatch.android.debug", t + 2_395L, t + 70_908L),
+                Triple("net.activitywatch.android.debug", t + 137_632L, t + 202_836L),
+                Triple("com.vkontakte.android", t + 205_231L, t + 271_223L),
+                Triple("net.activitywatch.android.debug", t + 274_085L, t + 278_472L),
+            ),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStoppedOfAPausedInstanceDoesNotCloseARelaunchOfTheSameClass() {
+        // Android order for a relaunch: old PAUSED, new RESUMED, old STOPPED.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 10_200L, 600_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStoppedAfterASecondResumeWithoutPauseKeepsTheSessionOpen() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_400L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 0L, 600_000L)), sessions)
+    }
+
+    @Test
+    fun stoppedOnlyCloseLongAfterAResumeFromPauseStillEndsTheSession() {
+        // A dialog can pause and resume one instance without ever stopping it. A later
+        // STOPPED-only close is real and must not be mistaken for an older instance's.
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 15_000L, "chat", "chat.Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 75_000L, "chat", "chat.Main"),
+        )
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 15_000L, 75_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayFromARelaunchUsesThePauseBeforeTheStoredStart() {
+        // Ingest replays from the stored session start (10_200). The old instance's PAUSE
+        // is just before it, and its STOPPED must still be recognised as stale.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+            storedSessionStart = 10_200L,
+            sessionsSince = 10_200L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 10_200L, 600_000L)), sessions)
+    }
+
+    @Test
+    fun aDiscardedStoppedDoesNotAffectALaterVisit() {
+        val later = 3_600_000L
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 15_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 18_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 18_300L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, later, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, later + 8_000L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 2 * later,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(
+                Triple("chat", 0L, 10_000L),
+                Triple("chat", 15_000L, 18_000L),
+                Triple("chat", later, later + 8_000L),
+            ),
+            sessions,
+        )
+    }
+
+    @Test
+    fun twoQuickRelaunchesIgnoreBothLateStops() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 12_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_300L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 12_500L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_700L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(
+                Triple("chat", 0L, 10_000L),
+                Triple("chat", 10_200L, 12_000L),
+                Triple("chat", 12_500L, 600_000L),
+            ),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayAfterTwoQuickRelaunchesMatchesAFullParse() {
+        // The window armed before the stored start must survive into the replay.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 12_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_300L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 12_500L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 12_700L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+            storedSessionStart = 12_500L,
+            sessionsSince = 12_500L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 12_500L, 600_000L)), sessions)
+    }
+
+    @Test
+    fun aRealCloseAfterTheOldStopArrivedIsHonoured() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 10_600L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 20_000L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 600_000L,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 10_000L), Triple("chat", 10_200L, 20_000L)),
+            sessions,
+        )
+    }
+
+    @Test
     fun deviceStartupDiscardsUnclosedPreCrashSessionInsteadOfCreditingOfflineTime() {
         // After a crash/battery drain, Android back-dates DEVICE_SHUTDOWN to its last save
         // (before openStart) or omits it on API 26-28. The overnight gap before DEVICE_STARTUP
@@ -181,5 +453,20 @@ class ForegroundSessionsTest {
             ),
             sessions,
         )
+    }
+
+    @Test
+    fun closeAfterACrashIsNotTakenForAnOlderInstance() {
+        // The device crashes with the app open, and the same activity is the first one back.
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "chat.Main"),
+                event(UsageEvents.Event.DEVICE_STARTUP, 8 * hour),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 8 * hour + 5_000L, "chat", "chat.Main"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 8 * hour + 9_000L, "chat", "chat.Main"),
+            ),
+            openSessionEnd = 9 * hour,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(listOf(Triple("chat", 8 * hour + 5_000L, 8 * hour + 9_000L)), sessions)
     }
 }

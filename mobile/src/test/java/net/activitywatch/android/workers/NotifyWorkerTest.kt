@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.threeten.bp.LocalDate
 import org.threeten.bp.LocalTime
+import java.io.File
 
 class NotifyWorkerTest {
     @Test
@@ -163,6 +164,25 @@ class NotifyWorkerTest {
         }
     }
 
+    /**
+     * The migration stores the alerts, and stored alerts replace the built-in ones. So the
+     * stored list has to hold every alert that fired before, for an upgraded install and
+     * for a fresh install once the user turns notifications on.
+     */
+    @Test
+    fun notifyOptInMigration_storedAlertsKeepEveryBuiltInAlert() {
+        val builtIn = alertsFromSetting("")
+        assertTrue(builtIn.map { it.category }.containsAll(listOf("Media > Social Media", "Twitter", "YouTube")))
+
+        val upgraded = notifyOptInMigrationValue("null", isUpgrade = true)!!
+        assertEquals(builtIn, alertsFromSetting(upgraded))
+
+        val fresh = notifyOptInMigrationValue("null", isUpgrade = false)!!
+        assertEquals(emptyList<CategoryAlert>(), alertsFromSetting(fresh))
+        val turnedOn = JSONObject(fresh).put("enabled", true).toString()
+        assertEquals(builtIn, alertsFromSetting(turnedOn))
+    }
+
     @Test
     fun notifyOptInMigration_restoredBackupKeepsAlertsOnDespiteFreshInstallTimes() {
         // A pre-opt-in backup restored onto a new phone: install times look fresh,
@@ -290,12 +310,12 @@ class NotifyWorkerTest {
         """[{"cat_events":[${events.joinToString(",")}]}]"""
 
     /**
-     * NotifyWorker groups by `$category[0]` so a "Work" alert includes every
-     * Work subcategory. This is the intended match against [CategoryAlert.category]
-     * (top-level names in DEFAULT_ALERTS). See ActivityWatch/aw-android#231.
+     * A top-level "Work" alert includes every Work subcategory (DEFAULT_ALERTS
+     * rely on this), and each subcategory gets its own " > "-joined key so it can
+     * be alerted on separately. See ActivityWatch/aw-android#472 and #231.
      */
     @Test
-    fun parseCategorySeconds_rollsSubcategoriesIntoTopLevel() {
+    fun parseCategorySeconds_aggregatesEveryCategoryLevel() {
         val result = parseCategorySeconds(
             response(
                 catEvent(60.0, "Work", "Programming"),
@@ -304,29 +324,68 @@ class NotifyWorkerTest {
         )
 
         assertEquals(90.0, result["Work"]!!, 0.0)
+        assertEquals(60.0, result["Work > Programming"]!!, 0.0)
+        assertEquals(30.0, result["Work > Planning"]!!, 0.0)
         assertEquals(90.0, result[null]!!, 0.0)
-        assertNull(result["Work > Programming"])
         assertNull(result["Programming"])
     }
 
     @Test
-    fun parseCategorySeconds_keysMatchDefaultAlertCategories() {
+    fun parseCategorySeconds_subcategoryAlertMatchesOnlyItsSubtree() {
         val result = parseCategorySeconds(
             response(
-                catEvent(120.0, "Work", "Coding"),
-                catEvent(30.0, "YouTube"),
-                catEvent(15.0, "Twitter", "Web")
+                catEvent(40.0, "Media", "Social Media", "Twitter"),
+                catEvent(20.0, "Media", "Social Media", "Reddit"),
+                catEvent(30.0, "Media", "Video")
             )
         )
 
-        assertEquals(120.0, result["Work"]!!, 0.0)
-        assertEquals(30.0, result["YouTube"]!!, 0.0)
-        assertEquals(15.0, result["Twitter"]!!, 0.0)
-        assertEquals(165.0, result[null]!!, 0.0)
+        assertEquals(90.0, result["Media"]!!, 0.0)
+        assertEquals(60.0, result["Media > Social Media"]!!, 0.0)
+        assertEquals(40.0, result["Media > Social Media > Twitter"]!!, 0.0)
+        assertEquals(30.0, result["Media > Video"]!!, 0.0)
+        assertEquals(90.0, result[null]!!, 0.0)
+    }
+
+    /**
+     * Reads the default categories from the pinned aw-server-rust submodule, which is
+     * what the app ships, so renaming one there fails here instead of silencing an alert.
+     */
+    @Test
+    fun defaultAlerts_nameDefaultCategories() {
+        // Gradle runs unit tests with the module directory as the working directory.
+        val source = File("../aw-server-rust/aw-client-rust/src/classes.rs").readText()
+        val defaults = source.substringAfter("pub fn default_classes()").substringBefore("#[cfg(test)]")
+        val paths = Regex("""vec!\[\s*((?:"[^"]*"\.to_string\(\),?\s*)+)]""")
+            .findAll(defaults)
+            .map { match ->
+                Regex(""""([^"]*)"""").findAll(match.groupValues[1]).map { it.groupValues[1] }.toList()
+            }
+            .toList()
+        // A parent such as "Media" exists through its children.
+        val names = paths.flatMap { path ->
+            (1..path.size).map { path.take(it).joinToString(CATEGORY_PATH_SEPARATOR) }
+        }.toSet()
+
+        val alertCategories = DEFAULT_ALERTS.mapNotNull { it.category }
+        assertTrue("no default alerts name a category", alertCategories.isNotEmpty())
+        for (category in alertCategories) {
+            assertTrue("\"$category\" is not a default category: $names", category in names)
+        }
+    }
+
+    /** People who made their own "Twitter" or "YouTube" category keep their alert. */
+    @Test
+    fun alertsFromSetting_defaultsKeepAlertsForOwnCategories() {
+        for (setting in listOf("", """{"enabled":true}""")) {
+            val categories = alertsFromSetting(setting).map { it.category }
+            assertTrue(categories.containsAll(listOf("Media > Social Media", "Media > Video")))
+            assertTrue(categories.containsAll(listOf("Twitter", "YouTube")))
+        }
     }
 
     @Test
-    fun parseCategorySeconds_collapsesUncategorizedSubcategories() {
+    fun parseCategorySeconds_rollsUncategorizedSubcategoriesIntoParent() {
         val result = parseCategorySeconds(
             response(
                 catEvent(20.0, "Uncategorized", "Browser"),
@@ -335,7 +394,8 @@ class NotifyWorkerTest {
         )
 
         assertEquals(30.0, result["Uncategorized"]!!, 0.0)
-        assertEquals(1, result.keys.filterNotNull().size)
+        assertEquals(20.0, result["Uncategorized > Browser"]!!, 0.0)
+        assertEquals(30.0, result[null]!!, 0.0)
     }
 
     @Test

@@ -59,6 +59,8 @@ internal fun migrateSyncFoldersBeforeServer(context: Context) {
     val syncDir = existingAwSyncDirectory(context) ?: return
     val deviceId = File(context.filesDir, "device_id")
         .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+    val androidUserId = androidUserIdForUid(android.os.Process.myUid())
+    if (!mayMigrateLegacySyncFolders(deviceId, androidUserId)) return
     val result = SanitizedHostnameMigration.migrateSyncFolders(
         syncDir, deviceHostname(context), legacyDeviceHostnames(context), deviceId,
     )
