@@ -76,4 +76,50 @@
     <!-- Widget -->
     <string name="widget_screen_time">屏幕使用时间</string>
     <string name="widget_open_activitywatch">打开 ActivityWatch</string>
+
+    <!-- Notifications & background service -->
+    <string name="background_channel_name">后台记录</string>
+    <string name="background_channel_description">保持 ActivityWatch 在后台运行</string>
+    <string name="background_notification_text">正在后台运行</string>
+    <string name="notify_channel_name">活动时长提醒</string>
+    <string name="notify_channel_description">当活动时长达到设定阈值时发送提醒</string>
+    <string name="notify_title_goal_reached">已达成目标！</string>
+    <string name="notify_title_time_spent">已用时长</string>
+
+    <!-- Onboarding dynamic -->
+    <string name="onboarding_finish">完成</string>
+    <string name="onboarding_usage_permission_required">请授予使用情况访问权限，应用的核心功能需要此权限。</string>
+
+    <!-- API authentication dynamic -->
+    <string name="auth_help_text_format">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:%1$d/?token=YOUR_KEY\n\n更改将在重启应用后生效。</string>
+    <string name="auth_clipboard_label">API 密钥</string>
+    <string name="auth_toast_copied">已将 API 密钥复制到剪贴板</string>
+    <string name="auth_toast_save_failed">保存 API 密钥失败</string>
+    <string name="auth_toast_regenerated">已生成新的 API 密钥，重启应用后生效。</string>
+    <string name="auth_toast_saved">设置已保存，重启应用后生效。</string>
+    <string name="auth_toast_setting_save_failed">保存 API 密钥设置失败</string>
+    <string name="auth_api_key_none_disabled">（无——认证已停用）</string>
+    <string name="auth_status_enabled">认证已启用</string>
+    <string name="auth_status_disabled">认证已停用</string>
+    <string name="auth_status_enabled_restart">认证已启用（重启应用后生效）</string>
+    <string name="auth_status_disabled_restart">认证已停用（重启应用后生效）</string>
+
+    <!-- Sync settings dynamic -->
+    <string name="sync_toast_no_read_write">所选目录未授予读写权限</string>
+    <string name="sync_toast_no_persistent_access">无法获取所选目录的持久访问权限</string>
+    <string name="sync_toast_configured">同步目录已配置</string>
+    <string name="sync_toast_no_picker">此设备上没有可用的文件夹选择器</string>
+    <string name="sync_dir_configured_format">目录：%1$s</string>
+    <string name="sync_dir_not_configured_hint">尚未配置同步目录。请点击“选择目录”，选择一个可供 Syncthing 或其他同步工具访问的文件夹。</string>
+    <string name="sync_push_only_note">此设备当前仅推送数据（拉取功能将在同步 v2 中提供）</string>
+    <string name="sync_last_succeeded_at">上次同步成功于 %1$s</string>
+    <string name="sync_last_failed_at_with_error">上次同步失败于 %1$s：%2$s</string>
+    <string name="sync_last_failed_at">上次同步失败于 %1$s</string>
+    <string name="sync_next_shortly">下次同步：即将开始（ActivityWatch 启动约一分钟后运行首次同步）</string>
+    <string name="sync_next_due_now">下次同步：即将执行</string>
+    <string name="sync_next_at">下次同步：%1$s</string>
+    <string name="sync_detail_counts">已拉取 %1$d，已推送 %2$d</string>
+    <string name="sync_detail_peers_imported">已导入 %1$d/%2$d 台设备</string>
+    <string name="sync_detail_peers_skipped">，跳过 %1$d 台</string>
+    <string name="sync_detail_peers_failed">，失败 %1$d 台</string>
 </resources>

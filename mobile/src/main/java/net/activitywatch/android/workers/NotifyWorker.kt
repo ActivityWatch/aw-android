@@ -413,7 +413,12 @@ class NotifyWorker internal constructor(
         )
 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle(if (alert.positive) "Goal reached!" else "Time spent")
+            .setContentTitle(
+                applicationContext.getString(
+                    if (alert.positive) R.string.notify_title_goal_reached
+                    else R.string.notify_title_time_spent
+                )
+            )
             .setContentText(body)
             // Adaptive launcher mipmaps are not valid status-bar icons (alpha-only).
             .setSmallIcon(R.drawable.ic_stat_notification)
@@ -431,10 +436,10 @@ class NotifyWorker internal constructor(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Activity Time Alerts",
+                applicationContext.getString(R.string.notify_channel_name),
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Alerts when you reach time thresholds for activities"
+                description = applicationContext.getString(R.string.notify_channel_description)
             }
             (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .createNotificationChannel(channel)

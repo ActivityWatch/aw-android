@@ -98,4 +98,50 @@
     <!-- Widget -->
     <string name="widget_screen_time">Screen time</string>
     <string name="widget_open_activitywatch">Open ActivityWatch</string>
+
+    <!-- Notifications & background service -->
+    <string name="background_channel_name">Background tracking</string>
+    <string name="background_channel_description">Keeps ActivityWatch running in the background</string>
+    <string name="background_notification_text">Running in the background</string>
+    <string name="notify_channel_name">Activity Time Alerts</string>
+    <string name="notify_channel_description">Alerts when you reach time thresholds for activities</string>
+    <string name="notify_title_goal_reached">Goal reached!</string>
+    <string name="notify_title_time_spent">Time spent</string>
+
+    <!-- Onboarding dynamic -->
+    <string name="onboarding_finish">Finish</string>
+    <string name="onboarding_usage_permission_required">Please grant usage access permission, they are necessary for the core function of the app.</string>
+
+    <!-- API authentication dynamic -->
+    <string name="auth_help_text_format">When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:%1$d/?token=YOUR_KEY\n\nChanges take effect after restarting the app.</string>
+    <string name="auth_clipboard_label">API key</string>
+    <string name="auth_toast_copied">API key copied to clipboard</string>
+    <string name="auth_toast_save_failed">Failed to save API key</string>
+    <string name="auth_toast_regenerated">New API key generated. Restart app to apply.</string>
+    <string name="auth_toast_saved">Setting saved. Restart app to apply.</string>
+    <string name="auth_toast_setting_save_failed">Failed to save API key setting</string>
+    <string name="auth_api_key_none_disabled">(none — authentication disabled)</string>
+    <string name="auth_status_enabled">Authentication is enabled</string>
+    <string name="auth_status_disabled">Authentication is disabled</string>
+    <string name="auth_status_enabled_restart">Authentication enabled (restart app to apply)</string>
+    <string name="auth_status_disabled_restart">Authentication disabled (restart app to apply)</string>
+
+    <!-- Sync settings dynamic -->
+    <string name="sync_toast_no_read_write">Selected directory did not grant read and write access</string>
+    <string name="sync_toast_no_persistent_access">Could not secure persistent access to selected directory</string>
+    <string name="sync_toast_configured">Sync directory configured</string>
+    <string name="sync_toast_no_picker">No folder picker available on this device</string>
+    <string name="sync_dir_configured_format">Directory: %1$s</string>
+    <string name="sync_dir_not_configured_hint">No sync directory configured. Tap \"Choose Directory\" to select one accessible to Syncthing or other sync tools.</string>
+    <string name="sync_push_only_note">Push-only on this device (pull arrives with sync v2)</string>
+    <string name="sync_last_succeeded_at">Last sync succeeded at %1$s</string>
+    <string name="sync_last_failed_at_with_error">Last sync failed at %1$s: %2$s</string>
+    <string name="sync_last_failed_at">Last sync failed at %1$s</string>
+    <string name="sync_next_shortly">Next sync: shortly (first sync runs about a minute after ActivityWatch starts)</string>
+    <string name="sync_next_due_now">Next sync: due now</string>
+    <string name="sync_next_at">Next sync: %1$s</string>
+    <string name="sync_detail_counts">pulled %1$d, pushed %2$d</string>
+    <string name="sync_detail_peers_imported">peers %1$d/%2$d imported</string>
+    <string name="sync_detail_peers_skipped">, %1$d skipped</string>
+    <string name="sync_detail_peers_failed">, %1$d failed</string>
 </resources>
