@@ -72,7 +72,7 @@ class AuthSettingsActivity : AppCompatActivity() {
         tvApiKey = findViewById(R.id.tv_api_key)
         tvStatus = findViewById(R.id.tv_status)
         tvHelp = findViewById(R.id.tv_help)
-        tvHelp.text = getString(R.string.auth_help_text_format, ServerPort.value)
+        tvHelp.text = getString(R.string.auth_help_text_format, ServerPort.value.toString())
         btnCopy = findViewById(R.id.btn_copy_key)
         btnRegenerate = findViewById(R.id.btn_regenerate_key)
         switchAuthEnabled = findViewById(R.id.switch_auth_enabled)

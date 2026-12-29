@@ -113,7 +113,7 @@
     <string name="onboarding_usage_permission_required">Please grant usage access permission, they are necessary for the core function of the app.</string>
 
     <!-- API authentication dynamic -->
-    <string name="auth_help_text_format">When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:%1$d/?token=YOUR_KEY\n\nChanges take effect after restarting the app.</string>
+    <string name="auth_help_text_format">When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:%1$s/?token=YOUR_KEY\n\nChanges take effect after restarting the app.</string>
     <string name="auth_clipboard_label">API key</string>
     <string name="auth_toast_copied">API key copied to clipboard</string>
     <string name="auth_toast_save_failed">Failed to save API key</string>

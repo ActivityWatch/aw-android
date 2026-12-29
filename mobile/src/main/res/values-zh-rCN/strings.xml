@@ -91,7 +91,7 @@
     <string name="onboarding_usage_permission_required">请授予使用情况访问权限，应用的核心功能需要此权限。</string>
 
     <!-- API authentication dynamic -->
-    <string name="auth_help_text_format">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:%1$d/?token=YOUR_KEY\n\n更改将在重启应用后生效。</string>
+    <string name="auth_help_text_format">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:%1$s/?token=YOUR_KEY\n\n更改将在重启应用后生效。</string>
     <string name="auth_clipboard_label">API 密钥</string>
     <string name="auth_toast_copied">已将 API 密钥复制到剪贴板</string>
     <string name="auth_toast_save_failed">保存 API 密钥失败</string>

@@ -1,6 +1,7 @@
 package net.activitywatch.android
 
 import android.app.Application
+import android.content.res.Configuration
 import android.widget.Button
 import android.widget.TextView
 import org.junit.After
@@ -96,9 +97,9 @@ class ChineseLocalizationTest {
                 activity.findViewById<TextView>(R.id.tv_status).text.toString() == "认证已停用"
             }
             assertEquals("（无——认证已停用）", activity.findViewById<TextView>(R.id.tv_api_key).text.toString())
-            assertTrue(
-                activity.findViewById<TextView>(R.id.tv_help).text.toString().contains("启用后，ActivityWatch 客户端")
-            )
+            val helpText = activity.findViewById<TextView>(R.id.tv_help).text.toString()
+            assertTrue(helpText.contains("启用后，ActivityWatch 客户端"))
+            assertTrue(helpText.contains("http://localhost:${ServerPort.value}/?token=YOUR_KEY"))
             assertEquals("复制密钥", activity.findViewById<Button>(R.id.btn_copy_key).text.toString())
             assertEquals("重新生成密钥", activity.findViewById<Button>(R.id.btn_regenerate_key).text.toString())
 
@@ -109,5 +110,17 @@ class ChineseLocalizationTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test
+    fun authHelpUrlKeepsAsciiDigitsInNonAsciiDigitLocales() {
+        val base = RuntimeEnvironment.getApplication()
+        val config = Configuration(base.resources.configuration).apply {
+            setLocale(Locale.forLanguageTag("ar-EG"))
+        }
+        val arabicContext = base.createConfigurationContext(config)
+
+        val helpText = arabicContext.getString(R.string.auth_help_text_format, ServerPort.value.toString())
+        assertTrue(helpText.contains("http://localhost:${ServerPort.value}/?token=YOUR_KEY"))
     }
 }
