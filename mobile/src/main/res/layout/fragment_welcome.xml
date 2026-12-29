@@ -22,7 +22,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Welcome to ActivityWatch!"
+            android:text="@string/welcome_title_text"
             android:textSize="24sp"
             android:fontFamily="@font/varela_round"
             android:layout_marginTop="16dp"/>
@@ -30,7 +30,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ActivityWatch tracks how you spend your time on your devices. It's open source, privacy-first, and completely free.\n\nThis Android app is an early version, and we're still working on it. If you have any feedback, please let us know!"
+            android:text="@string/onboarding_welcome_body"
             android:layout_marginTop="8dp"/>
 
     </LinearLayout>

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_drawer_open">打开导航抽屉</string>
+    <string name="navigation_drawer_close">关闭导航抽屉</string>
+    <string name="nav_header_title">ActivityWatch Android 版</string>
+    <string name="nav_header_desc">导航头部</string>
+    <string name="action_settings">设置</string>
+    <string name="dashboard_settings">仪表板设置</string>
+    <string name="api_authentication">API 认证</string>
+    <string name="sync_settings">同步设置</string>
+    <string name="open_in_browser">在浏览器中打开</string>
+    <string name="importing_usage_history">正在导入使用历史…完成前仪表板可能不完整。</string>
+    <string name="welcome_title_text">欢迎使用 ActivityWatch！</string>
+    <string name="welcome_text">感谢使用 ActivityWatch Android 版！我们做了重大改进，包括支持跨设备同步。\n\n<b>快速上手</b>：\n• 打开抽屉菜单，点击“活动”查看你的事件\n• 前往<b>同步设置</b>，在多台设备之间同步数据\n\n<b>需要帮助？</b>请查看 <a href="https://docs.activitywatch.net/">ActivityWatch 文档</a>，或在 <a href="https://github.com/ActivityWatch/aw-android/issues">GitHub</a> 上反馈问题。</string>
+    <string name="button_log_text">点击以记录数据！</string>
+    <string name="accessibility_service_description">允许 ActivityWatch 读取浏览器中的网址和标题。</string>
+
+    <string name="accessibility_disclosure_title">网页浏览追踪</string>
+    <string name="accessibility_disclosure_message">为了追踪你的网页浏览活动，ActivityWatch 会使用 Android 的无障碍 API，在你浏览时读取浏览器中的网址和页面标题。\n\n这些数据仅在你的设备上处理和存储，绝不会发送给 ActivityWatch 开发者或任何第三方。\n\n如果你同意，请在下一个界面的无障碍设置中启用 ActivityWatch。此功能为可选项——不启用也不影响应用的其他功能。</string>
+    <string name="accessibility_disclosure_agree">同意</string>
+    <string name="accessibility_disclosure_decline">不用了</string>
+
+    <string name="widget_category_time_description">显示今天的屏幕使用时间和主要分类</string>
+    <string name="widget_no_data_yet">暂无数据</string>
+
+    <string name="no_browser_found">没有可打开此网址的浏览器应用</string>
+    <string name="settings_screen_unavailable">此设备上无法使用该设置页面，请手动打开“设置”以授予权限。</string>
+    <string name="export_saved">已保存 %1$s</string>
+    <string name="export_save_failed">无法保存导出文件</string>
+    <string name="pause_live_collection">暂停网页和媒体记录</string>
+    <string name="resume_live_collection">恢复网页和媒体记录</string>
+    <string name="live_collection_scope">这只会暂停 ActivityWatch 的网页浏览与媒体收集器；Android 应用使用情况与解锁历史仍会继续导入。未完成的网页访问和媒体片段将被丢弃。需要时可从此菜单恢复记录。</string>
+    <string name="live_collection_paused">网页和媒体记录已暂停，应用使用历史仍会继续导入。</string>
+    <string name="live_collection_resumed">已恢复网页和媒体记录</string>
+
+    <!-- Drawer / menu -->
+    <string name="nav_home">首页</string>
+    <string name="nav_activity">活动</string>
+    <string name="nav_raw_data">原始数据</string>
+    <string name="nav_misc">其他</string>
+    <string name="nav_report_bugs">报告问题</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_back">返回</string>
+    <string name="onboarding_continue">继续</string>
+    <string name="onboarding_welcome_body">ActivityWatch 会记录你在各台设备上如何使用时间。它开源、隐私优先，并且完全免费。\n\n这个 Android 应用还处于早期版本，我们仍在持续改进。如果你有任何反馈，欢迎告诉我们！</string>
+    <string name="permissions_title">权限</string>
+    <string name="permissions_intro">ActivityWatch 需要以下权限才能正常工作。</string>
+    <string name="permission_usage_title">使用情况访问权限</string>
+    <string name="permission_usage_desc">我们需要此权限来记录你的应用使用情况。</string>
+    <string name="permission_grant">授予</string>
+    <string name="permission_accessibility_title">无障碍</string>
+    <string name="permission_accessibility_desc">（可选）允许在受支持的浏览器中记录网页标题和网址。</string>
+    <string name="permission_exact_alarms_title">精确闹钟</string>
+    <string name="permission_exact_alarms_desc">（可选）允许为主屏幕小组件进行频繁的后台更新。</string>
+    <string name="permission_notification_title">通知使用权</string>
+    <string name="permission_notification_desc">（可选）允许记录媒体播放（音乐、播客、视频）。</string>
+
+    <!-- API authentication screen -->
+    <string name="auth_require_authentication">需要 API 认证</string>
+    <string name="auth_status_checking">正在检查…</string>
+    <string name="auth_current_api_key">当前 API 密钥</string>
+    <string name="auth_api_key_none">（无）</string>
+    <string name="auth_copy_key">复制密钥</string>
+    <string name="auth_regenerate_key">重新生成密钥</string>
+    <string name="auth_help_text">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:5600/?token=YOUR_KEY\n\n更改将在重启应用后生效。</string>
+
+    <!-- Sync settings screen -->
+    <string name="sync_enable">启用同步</string>
+    <string name="sync_dir_none">尚未配置同步目录。</string>
+    <string name="sync_last_never">上次同步：从未</string>
+    <string name="sync_next_disabled">下次同步：同步已关闭</string>
+    <string name="sync_choose_directory">选择目录</string>
+    <string name="sync_help_text">ActivityWatch 可以在多台设备之间同步数据。请选择一个你的同步工具（如 Syncthing、Dropbox）可以访问的目录，例如在“文档”或“下载”中新建一个文件夹。Android 11 及更高版本不允许直接选择“下载”根目录。\n\n同步默认关闭，请在选择目录后再启用。</string>
+
+    <!-- Widget -->
+    <string name="widget_screen_time">屏幕使用时间</string>
+    <string name="widget_open_activitywatch">打开 ActivityWatch</string>
+</resources>
