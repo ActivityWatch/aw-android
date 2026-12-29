@@ -51,7 +51,7 @@ internal data class CategoryAlert(
 )
 
 // The alerts that were on for everyone before notifications became opt-in. Only installs
-// from that time still get them; new ones start without alerts and add their own
+// from that time still get them; new ones start with one editable Media suggestion
 // (ActivityWatch/activitywatch#1435).
 // Categories are the ones in the default categories of aw-webui and aw-server-rust.
 internal val DEFAULT_ALERTS = listOf(
@@ -399,7 +399,8 @@ class NotifyWorker internal constructor(
 
         val thresholdStr = formatDuration(thresholdMinutes)
         val actualStr = formatDuration(actualMinutes.toInt())
-        val body = if (alert.positive) {
+        // Upgraded installs still have built-in limits, which the user did not set.
+        val body = if (alert.positive || alert in BUILT_IN_ALERTS) {
             "${alert.label}: $thresholdStr" +
                 if (thresholdStr != actualStr) "  ($actualStr)" else ""
         } else {
