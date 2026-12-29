@@ -7,4 +7,6 @@
          when auth is enabled; the backed-up preference preserves an explicit opt-out. -->
     <exclude domain="file" path="config.toml" />
     <exclude domain="file" path="config.toml.tmp" />
+    <!-- WebView keeps dashboard credentials in its profile outside filesDir. -->
+    <exclude domain="root" path="app_webview" />
 </full-backup-content>

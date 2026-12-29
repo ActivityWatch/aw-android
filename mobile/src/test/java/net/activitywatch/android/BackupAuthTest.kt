@@ -55,6 +55,37 @@ class BackupAuthTest {
     }
 
     @Test
+    fun backupRulesExcludeTheWebViewProfileFromEveryTransport() {
+        for (resource in listOf(R.xml.backup_rules, R.xml.data_extraction_rules)) {
+            val sections = if (resource == R.xml.backup_rules) {
+                setOf("full-backup-content")
+            } else {
+                setOf("cloud-backup", "device-transfer")
+            }
+            val excluded = mutableSetOf<String>()
+            var section: String? = null
+            context.resources.getXml(resource).use { parser ->
+                while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                        if (parser.name in sections) section = parser.name
+                        if (parser.name == "exclude" &&
+                            parser.getAttributeValue(null, "domain") == "root" &&
+                            parser.getAttributeValue(null, "path") == "app_webview"
+                        ) {
+                            section?.let { excluded.add(it) }
+                        }
+                    } else if (parser.eventType == org.xmlpull.v1.XmlPullParser.END_TAG &&
+                        parser.name == section
+                    ) {
+                        section = null
+                    }
+                }
+            }
+            assertEquals("Exclude the whole WebView profile under the app data root", sections, excluded)
+        }
+    }
+
+    @Test
     fun absentConfigRegeneratesAKeyWhenRestoredAuthIsEnabled() {
         val key = ensureDashboardApiKey(context)
         assertTrue(key.isNotBlank())
