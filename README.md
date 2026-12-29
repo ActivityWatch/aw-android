@@ -98,6 +98,10 @@ tag (required for F-Droid, which builds from tagged source).
 2. Enter the version number (e.g. `0.12.2`, without the `v` prefix)
 3. Click **Run workflow**
 
+To choose what the Play Store and F-Droid show as "What's new", put the text into
+`fastlane/whats-new/{version}.txt` on master before you start the workflow: plain text,
+at most 500 bytes. Without that file, the workflow generates a list from the commit titles.
+
 The workflow will:
 - Update `versionName` in `mobile/build.gradle`
 - Commit the change to master
