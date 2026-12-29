@@ -1,12 +1,17 @@
 package net.activitywatch.android.watcher
 
+import android.content.Context
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.Surface
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityRecord
 import android.view.accessibility.AccessibilityWindowInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -40,10 +45,13 @@ class WebWatcherChromeDialogTest {
                 .invoke(this, windowId)
         }
 
-    private fun startChromeVisit() {
+    @Before
+    fun portraitDisplay() = setDisplay(1080, 2400, Surface.ROTATION_0)
+
+    private fun startChromeVisit(bounds: Rect = fullScreen) {
         tracker().handleUrl("example.org", chrome)
         field("lastWindowId").set(service, browserWindow)
-        showWindow(browserWindow, fullScreen)
+        showWindow(browserWindow, bounds)
         rememberPageWindow(browserWindow)
     }
 
@@ -258,5 +266,87 @@ class WebWatcherChromeDialogTest {
         windowsChanged()
 
         assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    // Landscape bounds measured with Chrome 113 on Android 14 with a camera cutout: the page's
+    // window starts beside the cutout. Unlike the menu, page info stays open on a rotation.
+    private val pageInfo = Rect(0, 128, 1080, 683)
+    private val landscapePageInfo = Rect(128, 63, 2400, 618)
+    private val landscapeScreen = Rect(128, 0, 2400, 1080)
+    private val reverseLandscapeScreen = Rect(0, 0, 2272, 1080)
+
+    private fun setDisplay(width: Int, height: Int, rotation: Int) {
+        val displays = service.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        shadowOf(displays.getDisplay(Display.DEFAULT_DISPLAY)).apply {
+            setRealWidth(width)
+            setRealHeight(height)
+            setRotation(rotation)
+        }
+    }
+
+    @Test
+    fun `settings opened from page info after a rotation ends the visit`() {
+        startChromeVisit()
+        showWindow(dialogWindow, pageInfo)
+        service.onAccessibilityEvent(event(chrome, dialogWindow))
+
+        setDisplay(2400, 1080, Surface.ROTATION_90)
+        showWindow(dialogWindow, landscapePageInfo)
+        windowsChanged()
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(30, landscapeScreen)
+        windowsChanged()
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `settings opened from page info after turning to portrait ends the visit`() {
+        setDisplay(2400, 1080, Surface.ROTATION_90)
+        startChromeVisit(landscapeScreen)
+
+        setDisplay(1080, 2400, Surface.ROTATION_0)
+        showWindow(dialogWindow, pageInfo)
+        windowsChanged()
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(30, fullScreen)
+        windowsChanged()
+        assertNull(tracker().currentBrowser)
+    }
+
+    @Test
+    fun `settings opened from page info after turning the phone upside down ends the visit`() {
+        setDisplay(2400, 1080, Surface.ROTATION_90)
+        startChromeVisit(landscapeScreen)
+
+        // The display keeps its size, but the cutout is now on the other side.
+        setDisplay(2400, 1080, Surface.ROTATION_270)
+        showWindow(dialogWindow, Rect(0, 63, 2272, 618))
+        windowsChanged()
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(30, reverseLandscapeScreen)
+        windowsChanged()
+        assertNull(tracker().currentBrowser)
+    }
+
+    // Seen on the emulator: while the display turns, the page is listed once more with bounds
+    // that are neither the old nor the new ones.
+    @Test
+    fun `settings ends the visit when the page was last read during the rotation`() {
+        startChromeVisit()
+        showWindow(browserWindow, Rect(0, 0, 1080, 1080))
+        windowsChanged()
+        setDisplay(2400, 1080, Surface.ROTATION_90)
+        showWindow(browserWindow, Rect(0, 0, 2272, 1080))
+        windowsChanged()
+        showWindow(dialogWindow, landscapePageInfo)
+        windowsChanged()
+        assertEquals(chrome, tracker().currentBrowser)
+
+        showWindow(30, landscapeScreen)
+        windowsChanged()
+        assertNull(tracker().currentBrowser)
     }
 }

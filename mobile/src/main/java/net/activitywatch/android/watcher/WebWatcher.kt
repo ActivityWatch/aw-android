@@ -6,12 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Point
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -484,7 +487,22 @@ class WebWatcher : AccessibilityService() {
         val active = current.find { it.isActive } ?: return false
         if (active.id == page || active.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
         val bounds = Rect().also { active.getBoundsInScreen(it) }
-        return !pageBounds.isEmpty && bounds.contains(pageBounds)
+        return fillsDisplay(bounds) || (!pageBounds.isEmpty && bounds.contains(pageBounds))
+    }
+
+    // pageBounds cannot be trusted after a rotation: Chrome's page info stays open and keeps the
+    // page out of `windows`, and bounds read while the display turns can be half-way values. A
+    // window that fills the display covers the page wherever it was. A window leaves out the
+    // camera cutout in landscape, so it fills 95% on a Pixel 6; the menu and page info fill
+    // about half. In split screen only pageBounds can tell.
+    @Suppress("DEPRECATION") // The replacement needs API 30 and a window context.
+    private fun fillsDisplay(bounds: Rect): Boolean {
+        val display = getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        val size = Point().also { display.getRealSize(it) }
+        val visible = Rect(0, 0, size.x, size.y)
+        return visible.intersect(bounds) &&
+            visible.width().toLong() * visible.height() * 10 >= size.x.toLong() * size.y * 9
     }
 
     private fun shouldIgnoreEvent(event: AccessibilityEvent) =
