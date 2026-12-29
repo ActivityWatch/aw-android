@@ -3,4 +3,8 @@
     <!-- Exclude device-bound sync identity so a backup restored onto a new phone
          generates its own device_id instead of colliding with the old device's sync.db. -->
     <exclude domain="file" path="device_id" />
+    <!-- Dashboard credentials are device-bound too. Startup generates a fresh key
+         when auth is enabled; the backed-up preference preserves an explicit opt-out. -->
+    <exclude domain="file" path="config.toml" />
+    <exclude domain="file" path="config.toml.tmp" />
 </full-backup-content>

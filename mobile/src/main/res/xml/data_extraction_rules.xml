@@ -4,8 +4,12 @@
         <!-- Exclude device-bound sync identity so a backup restored onto a new phone
              generates its own device_id instead of colliding with the old device's sync.db. -->
         <exclude domain="file" path="device_id" />
+        <exclude domain="file" path="config.toml" />
+        <exclude domain="file" path="config.toml.tmp" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="device_id" />
+        <exclude domain="file" path="config.toml" />
+        <exclude domain="file" path="config.toml.tmp" />
     </device-transfer>
 </data-extraction-rules>
