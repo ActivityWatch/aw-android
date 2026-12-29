@@ -87,6 +87,7 @@ class WebWatcher : AccessibilityService() {
     private var toleratedOverlayWindowId: Int? = null
     // Window the open visit's URL was read from, and its last known bounds.
     private var pageWindowId: Int? = null
+    private var pageBrowser: String? = null
     private val pageBounds = Rect()
     private val sessionTracker = BrowserSessionTracker()
     private val collectionPrefs by lazy { AWPreferences(this) }
@@ -365,7 +366,7 @@ class WebWatcher : AccessibilityService() {
                 }
             } else {
                 handleUrl(newUrl, newBrowser = browser)
-                rememberPageWindow(event.windowId)
+                rememberPageWindow(event.windowId, browser)
             }
 
             // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
@@ -442,7 +443,14 @@ class WebWatcher : AccessibilityService() {
         }
     }
 
-    private fun rememberPageWindow(windowId: Int) {
+    private fun rememberPageWindow(windowId: Int, browser: String) {
+        // Split-screen browsers can both remain listed. A popup from the new browser
+        // must not preserve the previous browser's page window or its bounds.
+        if (pageBrowser != browser) {
+            pageWindowId = null
+            pageBounds.setEmpty()
+            pageBrowser = browser
+        }
         if (windowId == pageWindowId) return
         // Extractors that read the URL from the active root can run on an event from a popup or
         // panel of the same package while the page stays active, or before the window list has

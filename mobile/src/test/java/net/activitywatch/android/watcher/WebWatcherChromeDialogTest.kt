@@ -48,8 +48,9 @@ class WebWatcherChromeDialogTest {
     }
 
     private fun rememberPageWindow(id: Int) {
-        WebWatcher::class.java.getDeclaredMethod("rememberPageWindow", Int::class.javaPrimitiveType)
-            .apply { isAccessible = true }.invoke(service, id)
+        WebWatcher::class.java.getDeclaredMethod(
+            "rememberPageWindow", Int::class.javaPrimitiveType, String::class.java,
+        ).apply { isAccessible = true }.invoke(service, id, chrome)
     }
 
     // Bounds measured with Chrome 113 on Android 14. While the menu is open Android lists
@@ -199,6 +200,40 @@ class WebWatcherChromeDialogTest {
         windowsChanged()
 
         assertEquals(chrome, tracker().currentBrowser)
+    }
+
+    @Test
+    fun `switching browsers through an inactive popup forgets the previous browser's page`() {
+        startChromeVisit()
+        val firefoxWindow = 30
+        val leftHalf = Rect(0, 0, 540, 2400)
+        val rightHalf = Rect(540, 0, 1080, 2400)
+        shadowOf(service).setWindows(listOf(window(browserWindow, leftHalf)))
+        // Refresh Chrome's remembered bounds to the split-screen size.
+        windowsChanged()
+        shadowOf(service).setWindows(listOf(
+            window(browserWindow, leftHalf, active = false),
+            window(dialogWindow, Rect(700, 200, 1000, 1000), active = false),
+            window(firefoxWindow, rightHalf),
+        ))
+        val firefoxRoot = AccessibilityNodeInfo.obtain().apply { packageName = firefox }
+        val toolbar = AccessibilityNodeInfo.obtain().apply {
+            viewIdResourceName = "ADDRESSBAR_URL_BOX"
+            contentDescription = "example.com/firefox. Search or enter address"
+        }
+        shadowOf(firefoxRoot).addChild(toolbar)
+        shadowOf(service).setRootInActiveWindow(firefoxRoot)
+
+        // The real extractor reads Firefox's active root on its inactive popup's event.
+        service.onAccessibilityEvent(event(firefox, dialogWindow))
+        assertEquals(firefox, tracker().currentBrowser)
+
+        // Firefox becomes fullscreen; Chrome's remembered window is no longer listed.
+        showWindow(firefoxWindow, fullScreen)
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
+
+        assertEquals(firefox, tracker().currentBrowser)
+        assertEquals("example.com/firefox", tracker().handleUrl(null, null)?.url)
     }
 
     @Test
