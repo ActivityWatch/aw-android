@@ -149,8 +149,9 @@ class NotifyWorkerTest {
         for (isUpgrade in listOf(true, false)) {
             val migrated = JSONObject(notifyOptInMigrationValue("null", isUpgrade)!!)
             val alerts = migrated.optJSONArray("alerts")
-            assertTrue("migrated config must include an alerts array (isUpgrade=$isUpgrade)", alerts != null && alerts.length() > 0)
-            for (i in 0 until alerts!!.length()) {
+            assertTrue("migrated config must include an alerts array (isUpgrade=$isUpgrade)", alerts != null)
+            assertTrue(alerts!!.length() > 0)
+            for (i in 0 until alerts.length()) {
                 val alert = alerts.getJSONObject(i)
                 assertTrue(alert.opt("category") is String && alert.getString("category").isNotEmpty())
                 assertTrue(alert.isNull("label") || alert.opt("label") is String)
@@ -166,11 +167,11 @@ class NotifyWorkerTest {
 
     /**
      * The migration stores the alerts, and stored alerts replace the built-in ones. So the
-     * stored list has to hold every alert that fired before, for an upgraded install and
-     * for a fresh install once the user turns notifications on.
+     * stored list has to hold every alert that fired before for an upgraded install. A
+     * fresh install instead gets one editable Media/45-minute daily suggestion.
      */
     @Test
-    fun notifyOptInMigration_storedAlertsKeepEveryBuiltInAlert() {
+    fun notifyOptInMigration_onlyUpgradesKeepTheBuiltInAlerts() {
         val builtIn = alertsFromSetting("")
         assertTrue(builtIn.map { it.category }.containsAll(listOf("Media > Social Media", "Twitter", "YouTube")))
 
@@ -180,7 +181,7 @@ class NotifyWorkerTest {
         val fresh = notifyOptInMigrationValue("null", isUpgrade = false)!!
         assertEquals(emptyList<CategoryAlert>(), alertsFromSetting(fresh))
         val turnedOn = JSONObject(fresh).put("enabled", true).toString()
-        assertEquals(builtIn, alertsFromSetting(turnedOn))
+        assertEquals(listOf(CategoryAlert("Media", "Media", listOf(45))), alertsFromSetting(turnedOn))
     }
 
     @Test

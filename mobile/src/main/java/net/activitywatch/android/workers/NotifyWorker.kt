@@ -50,6 +50,9 @@ internal data class CategoryAlert(
     val positive: Boolean = false
 )
 
+// The alerts that were on for everyone before notifications became opt-in. Only installs
+// from that time still get them; new ones start with one editable Media suggestion
+// (ActivityWatch/activitywatch#1435).
 // Categories are the ones in the default categories of aw-webui and aw-server-rust.
 internal val DEFAULT_ALERTS = listOf(
     CategoryAlert(null,                   "All",             listOf(60, 240, 480)),
@@ -121,8 +124,8 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
             // Do not coerce strings/numbers into an opt-in decision. Missing is
             // the legacy state; explicit false or an invalid flag fails closed.
             if (config.has("enabled") && config.opt("enabled") != true) return emptyList()
-            // Like aw-notify-rs, an enabled config without an alerts key uses the
-            // defaults. This is what the opt-in migration writes for upgrades.
+            // Earlier versions of the opt-in migration stored only the flag for
+            // upgraded installs, so these users still have the built-in alerts.
             if (config.opt("enabled") == true && !config.has("alerts")) return BUILT_IN_ALERTS
             parseAlertArray(config.getJSONArray("alerts"), legacy = false)
         }
@@ -135,9 +138,9 @@ internal fun alertsFromSetting(json: String): List<CategoryAlert> {
  * The `aw-notify` setting to store once for the opt-in migration
  * (ActivityWatch/activitywatch#1435), or null when nothing should be written.
  *
- * A missing setting becomes an explicit flag with the canonical default `alerts`
- * array (required by aw-webui's `parseAwNotifyConfig`): upgraded installs keep
- * their default-on alerts, fresh installs start disabled. An object with `alerts`
+ * A missing setting becomes an explicit flag and an `alerts` array: upgraded installs
+ * keep their default-on alerts; fresh installs start disabled with one editable
+ * Media/45-minute daily suggestion. An object with `alerts`
  * but without `enabled` predates the flag and was being honored, so it is marked
  * enabled. Objects without `alerts` previously failed closed and stay untouched,
  * as do explicit flags, legacy arrays, and malformed values.
@@ -147,7 +150,10 @@ internal fun notifyOptInMigrationValue(current: String, isUpgrade: Boolean): Str
     if (value.isEmpty() || value == "null") {
         return JSONObject()
             .put("enabled", isUpgrade)
-            .put("alerts", defaultAlertsJson())
+            .put("alerts", if (isUpgrade) defaultAlertsJson() else JSONArray().put(
+                JSONObject().put("category", "Media").put("label", JSONObject.NULL)
+                    .put("thresholds_minutes", JSONArray().put(45)).put("positive", false)
+            ))
             .toString()
     }
     if (!value.startsWith("{")) return null
@@ -393,8 +399,13 @@ class NotifyWorker internal constructor(
 
         val thresholdStr = formatDuration(thresholdMinutes)
         val actualStr = formatDuration(actualMinutes.toInt())
-        val body = "${alert.label}: $thresholdStr" +
-            if (thresholdStr != actualStr) "  ($actualStr)" else ""
+        // Upgraded installs still have built-in limits, which the user did not set.
+        val body = if (alert.positive || alert in BUILT_IN_ALERTS) {
+            "${alert.label}: $thresholdStr" +
+                if (thresholdStr != actualStr) "  ($actualStr)" else ""
+        } else {
+            "You set a $thresholdMinutes-minute limit for ${alert.label}. You're at ${actualMinutes.toInt()} minutes."
+        }
 
         // Open the activity/timeline view (same destination as the drawer
         // "Activity" item) when the notification is tapped. SINGLE_TOP lets an
