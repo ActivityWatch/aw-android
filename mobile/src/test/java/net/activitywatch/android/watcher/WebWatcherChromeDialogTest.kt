@@ -47,10 +47,10 @@ class WebWatcherChromeDialogTest {
         rememberPageWindow(browserWindow)
     }
 
-    private fun rememberPageWindow(id: Int) {
+    private fun rememberPageWindow(id: Int, browser: String = chrome) {
         WebWatcher::class.java.getDeclaredMethod(
             "rememberPageWindow", Int::class.javaPrimitiveType, String::class.java,
-        ).apply { isAccessible = true }.invoke(service, id, chrome)
+        ).apply { isAccessible = true }.invoke(service, id, browser)
     }
 
     // Bounds measured with Chrome 113 on Android 14. While the menu is open Android lists
@@ -159,14 +159,14 @@ class WebWatcherChromeDialogTest {
     @Test
     fun `a url without a window id is not compared with the previous page's window`() {
         startChromeVisit()
-        // The probe retry reads a second browser's URL without a window id.
-        tracker().handleUrl("example.com", firefox)
+        // The probe retry reads a new page's URL without a window id in the same browser.
+        tracker().handleUrl("example.com", chrome)
         rememberPageWindow(-1)
         showWindow(dialogWindow, fullScreen)
 
         windowsChanged()
 
-        assertEquals(firefox, tracker().currentBrowser)
+        assertEquals(chrome, tracker().currentBrowser)
     }
 
     @Test
@@ -204,12 +204,23 @@ class WebWatcherChromeDialogTest {
 
     @Test
     fun `switching browsers through an inactive popup forgets the previous browser's page`() {
-        startChromeVisit()
+        switchThroughInactivePopup(chrome)
+    }
+
+    @Test
+    fun `switching windows of the same browser through an inactive popup forgets the old page`() {
+        switchThroughInactivePopup(firefox)
+    }
+
+    private fun switchThroughInactivePopup(previousBrowser: String) {
+        showWindow(browserWindow, fullScreen)
+        tracker().handleUrl("example.com/previous", previousBrowser)
+        rememberPageWindow(browserWindow, previousBrowser)
         val firefoxWindow = 30
         val leftHalf = Rect(0, 0, 540, 2400)
         val rightHalf = Rect(540, 0, 1080, 2400)
         shadowOf(service).setWindows(listOf(window(browserWindow, leftHalf)))
-        // Refresh Chrome's remembered bounds to the split-screen size.
+        // Refresh the previous page's remembered bounds to the split-screen size.
         windowsChanged()
         shadowOf(service).setWindows(listOf(
             window(browserWindow, leftHalf, active = false),
@@ -228,7 +239,7 @@ class WebWatcherChromeDialogTest {
         service.onAccessibilityEvent(event(firefox, dialogWindow))
         assertEquals(firefox, tracker().currentBrowser)
 
-        // Firefox becomes fullscreen; Chrome's remembered window is no longer listed.
+        // The new page becomes fullscreen; the old page window is no longer listed.
         showWindow(firefoxWindow, fullScreen)
         service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
 

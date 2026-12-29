@@ -459,10 +459,10 @@ class WebWatcher : AccessibilityService() {
         val window = windows.find { it.id == windowId }
         if (windowId == -1 || window == null || !window.isActive) {
             // Keep the remembered page only for a window that is listed but not the page (a
-            // popup) while the remembered page is still listed. Otherwise it belongs to an
+            // popup) while the remembered page is still listed and active. Otherwise it belongs to an
             // earlier visit, and comparing the new visit against it would end that visit.
             // Losing detection until the next URL event is the cheaper mistake.
-            if (windowId == -1 || window == null || windows.none { it.id == pageWindowId }) {
+            if (windowId == -1 || window == null || windows.none { it.id == pageWindowId && it.isActive }) {
                 pageWindowId = null
                 pageBounds.setEmpty()
             }
