@@ -12,9 +12,13 @@ import org.json.JSONObject
 import org.threeten.bp.DateTimeUtils
 import org.threeten.bp.Instant
 import kotlinx.coroutines.*
+import kotlin.math.roundToLong
 
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
+// Every stored session exceeds MIN_SESSION_DURATION (1s), so 65 events cover the full
+// 60s clock-shift lookback window plus the cursor event in a single datastore read.
+private const val RECENT_STORED_SESSIONS_LIMIT = 65
 
 class SessionEventWatcher(val context: Context) {
     // Lazy so constructing SessionEventWatcher on the main thread (e.g. from the
@@ -66,16 +70,20 @@ class SessionEventWatcher(val context: Context) {
     // replay would then be inserted as a second copy.
     private var lastStoredData: JSONObject? = null
 
-    private fun getLastEvent(bucketId: String): JSONObject? {
-        val ri = rustInterface() ?: return null
-        val events = try {
-            ri.getEventsJSON(bucketId, limit = 1)
+    private fun getRecentEvents(bucketId: String, limit: Int): org.json.JSONArray {
+        val ri = rustInterface() ?: return org.json.JSONArray()
+        return try {
+            ri.getEventsJSON(bucketId, limit = limit)
         } catch (e: JSONException) {
             // Distinct from the empty-bucket case below: the read failed, so the caller
             // must not treat this as "no session stored yet" and re-derive one.
-            Log.e(TAG, "Could not read the last event from '$bucketId': ${e.message}")
+            Log.e(TAG, "Could not read recent events from '$bucketId': ${e.message}")
             throw e
         }
+    }
+
+    private fun getLastEvent(bucketId: String): JSONObject? {
+        val events = getRecentEvents(bucketId, limit = 1)
         return if (events.length() == 1) {
             events[0] as JSONObject
         } else if (events.length() == 0) {
@@ -84,6 +92,65 @@ class SessionEventWatcher(val context: Context) {
             Log.w(TAG, "Expected 1 event for last-event lookup in $bucketId, got ${events.length()}")
             null
         }
+    }
+
+    private data class StoredSessionCursor(
+        val lastSession: JSONObject?,
+        val sessionCursor: Instant?,
+        val priorSessions: List<StoredSessionSpan>,
+    )
+
+    private fun readStoredSessionCursor(): StoredSessionCursor {
+        val events = getRecentEvents(SESSION_BUCKET_ID, limit = RECENT_STORED_SESSIONS_LIMIT)
+        if (events.length() == 0) {
+            return StoredSessionCursor(null, null, emptyList())
+        }
+        val topEvent = events.getJSONObject(0)
+        val topStart = eventStart(topEvent)
+            ?: return StoredSessionCursor(topEvent, null, emptyList())
+        val topStartMs = topStart.toEpochMilli()
+        val topId = topEvent.optLong("id", Long.MIN_VALUE)
+
+        // get_events orders by starttime DESC. After a backward clock shift, a newly
+        // inserted post-shift session can have a slightly earlier starttime than the
+        // pre-shift session but a strictly higher row id within the tolerance window.
+        var cursorIdx = 0
+        var cursorEvent = topEvent
+        var cursorInstant = topStart
+        var cursorId = topId
+        if (topId != Long.MIN_VALUE) {
+            for (i in 1 until events.length()) {
+                val candidate = events.getJSONObject(i)
+                val id = candidate.optLong("id", Long.MIN_VALUE)
+                if (id <= cursorId) continue
+                val start = parseAwTimestamp(candidate.optString("timestamp", "")) ?: continue
+                if (start.toEpochMilli() >= topStartMs - CLOCK_SHIFT_TOLERANCE_MS) {
+                    cursorIdx = i
+                    cursorEvent = candidate
+                    cursorInstant = start
+                    cursorId = id
+                }
+            }
+        }
+
+        val cursorStartMs = cursorInstant.toEpochMilli()
+        val minWindowMs = sessionQueryStartWithClockTolerance(cursorStartMs)
+        val prior = ArrayList<StoredSessionSpan>()
+        for (i in 0 until events.length()) {
+            if (i == cursorIdx) continue
+            val ev = events.getJSONObject(i)
+            if (cursorId != Long.MIN_VALUE) {
+                val evId = ev.optLong("id", Long.MIN_VALUE)
+                if (evId != Long.MIN_VALUE && evId > cursorId) continue
+            }
+            val start = parseAwTimestamp(ev.optString("timestamp", ""))?.toEpochMilli() ?: continue
+            val durMs = maxOf(0L, (ev.optDouble("duration", 0.0) * 1000.0).roundToLong())
+            val end = start + durMs
+            if (end < minWindowMs || start > cursorStartMs) continue
+            val pkg = ev.optJSONObject("data")?.optString("package")?.takeIf { it.isNotEmpty() } ?: continue
+            prior.add(StoredSessionSpan(packageName = pkg, startTime = start, endTime = end))
+        }
+        return StoredSessionCursor(cursorEvent, cursorInstant, prior)
     }
 
     private fun eventStart(event: JSONObject): Instant? {
@@ -126,27 +193,45 @@ class SessionEventWatcher(val context: Context) {
 
         // Read both cursors before changing state or querying Android history. A failed
         // lookup is not an empty bucket: skip this batch rather than replay from zero.
-        val (lastSession, lastUnlockEvent) = try {
-            getLastEvent(SESSION_BUCKET_ID) to getLastEvent(UNLOCK_BUCKET_ID)
+        val (storedCursor, lastUnlockEvent) = try {
+            readStoredSessionCursor() to getLastEvent(UNLOCK_BUCKET_ID)
         } catch (e: JSONException) {
             Log.w(TAG, "Skipping session batch after a failed cursor read", e)
             return 0
         }
+        val lastSession = storedCursor.lastSession
+        val priorStoredSessions = storedCursor.priorSessions
         lastStoredData = lastSession?.optJSONObject("data")
-        lastUpdated = lastSession?.let(::eventStart)
+        lastUpdated = storedCursor.sessionCursor
         Log.w(TAG, "lastUpdated: ${lastUpdated?.toString() ?: "never"}")
 
-        val startTimestamp = nextQueryStartTimestamp()
         val storedStart = lastUpdated?.toEpochMilli()
+        val storedDurationMs = lastSession?.let {
+            maxOf(0L, (it.optDouble("duration", 0.0) * 1000.0).roundToLong())
+        }
+        val storedEnd = if (storedStart != null && storedDurationMs != null) {
+            storedStart + storedDurationMs
+        } else {
+            null
+        }
+        val storedPackage = lastStoredData?.optString("package")?.takeIf { it.isNotEmpty() }
+        val queryStart = sessionQueryStartWithClockTolerance(storedStart)
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
+        val lastUnlockMs = lastUnlock?.toEpochMilli()
         val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart
+            queryStart, queryStartAfter(lastUnlock), storedStart
         )
-        val sessions = batch.sessions
-        val unlockTimestamps = batch.unlockTimestamps
+        val sessions = reconcileClockShiftedSessions(
+            batch.sessions,
+            storedStart = storedStart,
+            storedEnd = storedEnd,
+            storedPackage = storedPackage,
+            priorStoredSessions = if (storedStart != null) priorStoredSessions else null,
+        )
+        val unlockTimestamps = filterClockShiftedUnlocks(batch.unlockTimestamps, lastUnlockMs)
 
         var eventsSent = 0
 
