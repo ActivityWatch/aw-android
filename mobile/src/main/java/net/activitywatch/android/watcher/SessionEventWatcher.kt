@@ -145,11 +145,18 @@ class SessionEventWatcher(val context: Context) {
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
-        // When the unlock bucket is empty (e.g. devices without a lockscreen) but sessions
-        // have already been ingested up to [startTimestamp], bound the unlock scan at
-        // [startTimestamp] rather than re-scanning Android's full 7-10 day history from 0L.
+        // An empty unlock bucket does not prove unlocks were already read (the process
+        // can stop between saving sessions and unlocks on the first ingest), so only
+        // bound an empty unlock bucket once a prior unlock read completed and persisted
+        // [AWPreferences.getLastUnlockIngestMs].
+        val prefs = net.activitywatch.android.AWPreferences(context)
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
-        val unlocksSince = if (lastUnlock != null) queryStartAfter(lastUnlock) else startTimestamp
+        val savedUnlockIngestMs = prefs.getLastUnlockIngestMs()
+        val unlocksSince = when {
+            lastUnlock != null -> queryStartAfter(lastUnlock)
+            savedUnlockIngestMs > 0L -> savedUnlockIngestMs
+            else -> 0L
+        }
         val batch = sessionParser.parseIngestBatchSince(
             sessionsSince = startTimestamp,
             unlocksSince = unlocksSince,
@@ -175,6 +182,10 @@ class SessionEventWatcher(val context: Context) {
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
             ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
+        }
+        // Save the unlock-read watermark only after every unlock in this batch is persisted.
+        if (batch.queriedAt > 0L) {
+            prefs.setLastUnlockIngestMs(batch.queriedAt)
         }
         
         Log.i(TAG, "Finished processing events, sent $eventsSent session events and ${unlockTimestamps.size} unlock events")

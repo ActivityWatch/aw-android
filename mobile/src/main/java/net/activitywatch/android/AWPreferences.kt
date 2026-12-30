@@ -264,4 +264,15 @@ class AWPreferences(context: Context) {
     fun setWebUiTheme(setting: String) {
         sharedPreferences.edit().putString("webUiTheme", normalizeWebUiTheme(setting)).apply()
     }
+
+    // Separate watermark for successful unlock-event reads (including empty reads), so an
+    // interrupted first ingest never skips earlier unlocks while steady-state devices with
+    // no lockscreen avoid re-scanning Android's full history from epoch 0L.
+    fun getLastUnlockIngestMs(): Long {
+        return sharedPreferences.getLong("lastUnlockIngestMs", 0L)
+    }
+
+    fun setLastUnlockIngestMs(timestampMs: Long) {
+        sharedPreferences.edit().putLong("lastUnlockIngestMs", timestampMs).apply()
+    }
 }
