@@ -30,7 +30,11 @@ private const val UPDATE_INTERVAL_MS = 5 * 60 * 1000L // 5 minutes
  * Android's widget update mechanism. Every broadcast's async work goes through
  * [AsyncBroadcast], which finishes the PendingResult exactly once and never throws.
  */
-class CategoryTimeWidgetProvider : AppWidgetProvider() {
+class CategoryTimeWidgetProvider internal constructor(
+    private val requestUpdateFn: (Context, Boolean) -> kotlinx.coroutines.Deferred<Unit>,
+) : AppWidgetProvider() {
+
+    constructor() : this(::requestUpdate)
 
     override fun onUpdate(
         context: Context,
@@ -44,7 +48,7 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
         AsyncBroadcast.launch(
             finish = { pendingResult?.finish() },
             onFailure = { CategoryTimeWidgetUpdater.onUpdateFailed(context, it) },
-        ) { requestUpdate(context, refreshUsage = false) }
+        ) { requestUpdateFn(context, false) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -67,7 +71,7 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
                 AsyncBroadcast.launch(
                     finish = { pendingResult?.finish() },
                     onFailure = { CategoryTimeWidgetUpdater.onUpdateFailed(context, it) },
-                ) { requestUpdate(context, refreshUsage = true) }
+                ) { requestUpdateFn(context, true) }
             }
             ACTION_PERIODIC_UPDATE -> {
                 if (!isDeviceInteractive(context)) {
@@ -94,7 +98,7 @@ class CategoryTimeWidgetProvider : AppWidgetProvider() {
                         pendingResult?.finish()
                     },
                     onFailure = { CategoryTimeWidgetUpdater.onUpdateFailed(context, it) },
-                ) { requestUpdate(context, refreshUsage = false) }
+                ) { requestUpdateFn(context, false) }
             }
         }
     }

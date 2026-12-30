@@ -155,26 +155,68 @@ class CategoryTimeWidgetAlarmTest {
         CategoryTimeWidgetProvider.cancelPeriodicUpdates(app)
         assertFalse(hasPeriodicWidgetAlarm())
 
-        val widgetShadow = org.robolectric.shadow.api.Shadow.extract<WidgetFailureCleanupTest.WidgetManager>(
-            AppWidgetManager.getInstance(app)
-        )
-        widgetShadow.writes.clear()
-
         val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
         shadowOf(powerManager).setIsInteractive(false)
 
-        CategoryTimeWidgetProvider().onReceive(
+        val updateRequests = java.util.concurrent.atomic.AtomicInteger(0)
+        val provider = CategoryTimeWidgetProvider { _, _ ->
+            updateRequests.incrementAndGet()
+            kotlinx.coroutines.CompletableDeferred(Unit)
+        }
+        provider.onReceive(
             app,
             Intent(app, CategoryTimeWidgetProvider::class.java).apply {
                 action = ACTION_PERIODIC_UPDATE
             },
         )
-        // Give any mistakenly-spawned IO update pass time to touch AppWidgetManager.
-        Thread.sleep(100)
 
-        assertTrue("Screen-off periodic tick must not render or update widgets", widgetShadow.writes.isEmpty())
+        assertEquals(
+            "Screen-off periodic tick must not launch a widget update",
+            0,
+            updateRequests.get(),
+        )
         assertTrue(
             "Screen-off tick must still re-arm the next non-wakeup periodic alarm for placed widgets",
+            hasPeriodicWidgetAlarm(),
+        )
+    }
+
+    @Test
+    @Config(shadows = [WidgetFailureCleanupTest.WidgetManager::class])
+    fun periodicBroadcastWhileInteractiveStartsUpdateAndReconcilesAlarm() {
+        DatastoreStartupForWidgetTest.ensureReady(app)
+        CategoryTimeWidgetProvider.cancelPeriodicUpdates(app)
+        assertFalse(hasPeriodicWidgetAlarm())
+
+        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        shadowOf(powerManager).setIsInteractive(true)
+
+        val updateRequests = java.util.concurrent.atomic.AtomicInteger(0)
+        val refreshUsed = java.util.concurrent.atomic.AtomicReference<Boolean?>()
+        val started = CountDownLatch(1)
+        val provider = CategoryTimeWidgetProvider { _, refresh ->
+            updateRequests.incrementAndGet()
+            refreshUsed.set(refresh)
+            started.countDown()
+            kotlinx.coroutines.CompletableDeferred(Unit)
+        }
+        provider.onReceive(
+            app,
+            Intent(app, CategoryTimeWidgetProvider::class.java).apply {
+                action = ACTION_PERIODIC_UPDATE
+            },
+        )
+
+        assertTrue("Interactive periodic tick must start a widget update", started.await(5, TimeUnit.SECONDS))
+        assertEquals(1, updateRequests.get())
+        assertEquals(false, refreshUsed.get())
+
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (!hasPeriodicWidgetAlarm() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+        assertTrue(
+            "Interactive tick must re-arm the next non-wakeup periodic alarm for placed widgets",
             hasPeriodicWidgetAlarm(),
         )
     }
