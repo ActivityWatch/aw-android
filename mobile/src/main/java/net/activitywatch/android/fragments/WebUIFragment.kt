@@ -383,6 +383,21 @@ internal fun resolveEmbeddedExportUrl(url: String, baseUrl: String = "$baseURL/"
 }
 
 // The embedded server lives on loopback, so keep those navigations inside the app WebView.
+internal fun sameSpaDocument(currentUrl: String?, targetUrl: String): Boolean {
+    if (currentUrl.isNullOrBlank()) return false
+    return try {
+        val current = URI(currentUrl)
+        val target = URI(targetUrl)
+        val currentPath = current.rawPath.orEmpty().ifEmpty { "/" }
+        val targetPath = target.rawPath.orEmpty().ifEmpty { "/" }
+        current.scheme.equals(target.scheme, ignoreCase = true) &&
+            current.authority.equals(target.authority, ignoreCase = true) &&
+            currentPath == targetPath
+    } catch (_: Exception) {
+        false
+    }
+}
+
 internal fun isEmbeddedActivityWatchUrl(url: String): Boolean {
     val uri = try {
         URI(url)
@@ -493,6 +508,7 @@ class WebUIFragment : Fragment() {
     private var finishedNavigation = -1L
     private var themeSettledNavigation = -1L
     private var themeFailsafeNavigation = -1L
+    private var spaPageReady = false
     private var themeFailsafeExtensionsLeft = 0
     private val themeSettleFailsafe = Runnable { runThemeSettleFailsafe() }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -571,6 +587,7 @@ class WebUIFragment : Fragment() {
         class MyWebViewClient : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 navigationId++
+                spaPageReady = false
                 view?.visibility = View.INVISIBLE
                 reloadHandler.removeCallbacks(themeSettleFailsafe)
                 reloadPolicy.onPageStarted()
@@ -584,6 +601,7 @@ class WebUIFragment : Fragment() {
                 error: WebResourceError
             ) {
                 val delay = reloadPolicy.onReceivedError(request.isForMainFrame) ?: return
+                spaPageReady = false
                 // The local server may still be starting; retry with backoff.
                 // This used to Thread.sleep() on the main thread and reload
                 // immediately, which turned a slow server start into a tight
@@ -600,6 +618,7 @@ class WebUIFragment : Fragment() {
                 // Error-page finishes still call onPageFinished. Only a
                 // successful load should drop the pending startup retry.
                 if (!reloadPolicy.onPageFinished()) return
+                spaPageReady = url != null && isEmbeddedActivityWatchUrl(url)
                 reloadHandler.removeCallbacks(reloadRunnable)
                 finishedNavigation = navigationId
                 view?.evaluateJavascript(ANDROID_EXPORT_HOOK_JS, null)
@@ -834,8 +853,18 @@ class WebUIFragment : Fragment() {
         (arguments ?: Bundle().also { arguments = it }).putString(ARG_URL, url)
         closeWebMenu()
         val target = webView ?: return
-        if (target.url == url && !reloadPolicy.currentLoadFailed) return
         reloadHandler.removeCallbacks(reloadRunnable)
+        val targetFragment = runCatching { java.net.URI(url).rawFragment }.getOrNull()
+        if (spaPageReady && !reloadPolicy.currentLoadFailed && targetFragment != null && sameSpaDocument(target.url, url)) {
+            val currentFragment = runCatching { java.net.URI(target.url ?: "").rawFragment }.getOrNull()
+            if (currentFragment == targetFragment) return
+            target.evaluateJavascript(
+                "window.location.hash = ${org.json.JSONObject.quote("#$targetFragment")};",
+                null,
+            )
+            return
+        }
+        if (target.url == url && !reloadPolicy.currentLoadFailed) return
         target.loadUrl(url)
     }
 
@@ -844,6 +873,7 @@ class WebUIFragment : Fragment() {
         reloadHandler.removeCallbacks(themeSettleFailsafe)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        spaPageReady = false
         val viewToDestroy = webView
         webView = null
         nativeBridgeReply = null

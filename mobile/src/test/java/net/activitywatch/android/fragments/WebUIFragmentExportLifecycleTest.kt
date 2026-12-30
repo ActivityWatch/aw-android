@@ -130,4 +130,32 @@ class WebUIFragmentExportLifecycleTest {
         assertTrue(activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is TestFragment)
         assertTrue(shadowOf(initialWebView).wasDestroyCalled())
     }
+
+    @Test
+    fun `navigateToUrl switches auth-enabled SPA route in place after token query is stripped`() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val fragment = WebUIFragment.newInstance("http://127.0.0.1:5600/?token=secret#/activity/")
+        val evaluated = mutableListOf<String>()
+        val spyWebView = object : WebView(app) {
+            override fun getUrl(): String = "http://127.0.0.1:5600/#/activity/"
+            override fun evaluateJavascript(script: String, resultCallback: android.webkit.ValueCallback<String>?) {
+                evaluated += script
+            }
+        }
+        try {
+            WebUIFragment::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(fragment, spyWebView)
+            WebUIFragment::class.java.getDeclaredField("spaPageReady").apply { isAccessible = true }.set(fragment, true)
+
+            val authedBuckets = net.activitywatch.android.buildDashboardUrl("http://127.0.0.1:5600/#/buckets/", "secret")
+            fragment.navigateToUrl(authedBuckets)
+
+            org.junit.Assert.assertEquals(
+                listOf("window.location.hash = ${org.json.JSONObject.quote("#/buckets/")};"),
+                evaluated,
+            )
+            assertNull("In-place SPA navigation must not call loadUrl()", shadowOf(spyWebView).lastLoadedUrl)
+        } finally {
+            spyWebView.destroy()
+        }
+    }
 }
