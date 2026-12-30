@@ -64,4 +64,19 @@ class ScreenStateResumePointTest {
     fun `an event that cannot be placed in time stops the read`() {
         assertNull(resumePoint(event("yesterday", 60.0, unlocked.toEventData())))
     }
+
+    @Test
+    fun `a multi-hour span bounds its rescan window while keeping its original start`() {
+        val eightHoursSeconds = 8 * 60 * 60.0
+        val end = start + 8 * 60 * 60 * 1000L
+        val last = event("2026-01-15T10:00:00Z", eightHoursSeconds, unlocked.toEventData())
+
+        assertEquals(
+            ResumePoint(
+                stored = ScreenStateSpan(start, end, unlocked),
+                begin = end - SCREEN_STATE_RESCAN_LOOKBACK_MS,
+            ),
+            resumePoint(last),
+        )
+    }
 }

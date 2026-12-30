@@ -68,18 +68,59 @@ class ScreenStateWatcher(private val context: Context) {
         private const val TAG = "ScreenStateWatcher"
     }
 
-    fun sendSinceLastStored(ri: RustInterface) {
+    internal class PreparedIngest(val resume: ResumePoint)
+
+    internal fun prepare(ri: RustInterface): PreparedIngest? {
         // Without shutdown events the span open when the phone is turned off would run on
         // until it is turned on again.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         // Without usage access there is nothing to read: no bucket is created and nothing is
         // written.
-        if (!UsageStatsWatcher.isUsageAllowed(context)) return
+        if (!UsageStatsWatcher.isUsageAllowed(context)) return null
         // Before the first unlock after a boot there are no usage events to read, and Android may
         // return that as an empty result, which would read as no change.
-        if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return
+        if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
+        return try {
+            ri.createBucketHelper(SCREEN_STATE_BUCKET_ID, SCREEN_STATE_BUCKET_TYPE)
+
+            val last = parseLastEvent(ri.getEvents(SCREEN_STATE_BUCKET_ID, 1)).getOrElse {
+                Log.e(TAG, "Could not read the last screen state event, skipping this run", it)
+                return null
+            }
+            val resume = resumePoint(last) ?: run {
+                Log.e(TAG, "Unreadable time in the last screen state event, skipping this run: $last")
+                return null
+            }
+            if (last != null && resume.stored == null) {
+                Log.w(TAG, "Unknown data in the last screen state event, resuming after it: $last")
+            }
+            PreparedIngest(resume)
+        } catch (e: Exception) {
+            Log.e(TAG, "Screen state ingest setup failed", e)
+            null
+        }
+    }
+
+    internal fun commit(ri: RustInterface, prepared: PreparedIngest, events: List<UsageEvent>, now: Long) {
         try {
-            send(ri)
+            // Usage access revoked during this run leaves the read empty, and an empty read would
+            // extend the last span to now.
+            check(UsageStatsWatcher.isUsageAllowed(context)) { "Usage access revoked during the run" }
+            val result = parseScreenStateSpans(events, prepared.resume.stored, now)
+
+            for (span in result.spans) {
+                ri.insertEvent(
+                    SCREEN_STATE_BUCKET_ID,
+                    Instant.ofEpochMilli(span.start),
+                    (span.end - span.start) / 1000.0,
+                    span.state.toEventData(),
+                )
+            }
+            for (startup in result.startupsWithoutShutdown) {
+                Log.w(TAG, "Startup at $startup with no shutdown since the previous one: " +
+                    "the span open before it runs on through it")
+            }
+            Log.i(TAG, "Sent ${result.spans.size} screen state spans")
         } catch (e: Exception) {
             // A failure, a read that cannot be trusted included, skips this run without stopping
             // the caller's own ingest.
@@ -87,41 +128,19 @@ class ScreenStateWatcher(private val context: Context) {
         }
     }
 
-    private fun send(ri: RustInterface) {
-        ri.createBucketHelper(SCREEN_STATE_BUCKET_ID, SCREEN_STATE_BUCKET_TYPE)
+    internal fun finishStandalone(ri: RustInterface, prepared: PreparedIngest) {
+        try {
+            val now = System.currentTimeMillis()
+            val events = readEvents(prepared.resume.begin, now)
+            commit(ri, prepared, events, now)
+        } catch (e: Exception) {
+            Log.e(TAG, "Screen state ingest failed", e)
+        }
+    }
 
-        val last = parseLastEvent(ri.getEvents(SCREEN_STATE_BUCKET_ID, 1)).getOrElse {
-            Log.e(TAG, "Could not read the last screen state event, skipping this run", it)
-            return
-        }
-        val resume = resumePoint(last) ?: run {
-            Log.e(TAG, "Unreadable time in the last screen state event, skipping this run: $last")
-            return
-        }
-        if (last != null && resume.stored == null) {
-            Log.w(TAG, "Unknown data in the last screen state event, resuming after it: $last")
-        }
-
-        val now = System.currentTimeMillis()
-        val events = readEvents(resume.begin, now)
-        // Usage access revoked during this run leaves the read empty, and an empty read would
-        // extend the last span to now.
-        check(UsageStatsWatcher.isUsageAllowed(context)) { "Usage access revoked during the run" }
-        val result = parseScreenStateSpans(events, resume.stored, now)
-
-        for (span in result.spans) {
-            ri.insertEvent(
-                SCREEN_STATE_BUCKET_ID,
-                Instant.ofEpochMilli(span.start),
-                (span.end - span.start) / 1000.0,
-                span.state.toEventData(),
-            )
-        }
-        for (startup in result.startupsWithoutShutdown) {
-            Log.w(TAG, "Startup at $startup with no shutdown since the previous one: " +
-                "the span open before it runs on through it")
-        }
-        Log.i(TAG, "Sent ${result.spans.size} screen state spans")
+    fun sendSinceLastStored(ri: RustInterface) {
+        val prepared = prepare(ri) ?: return
+        finishStandalone(ri, prepared)
     }
 
     private fun readEvents(begin: Long, end: Long): List<UsageEvent> {
@@ -133,7 +152,7 @@ class ScreenStateWatcher(private val context: Context) {
         val event = UsageEvents.Event()
         while (usageEvents.hasNextEvent()) {
             usageEvents.getNextEvent(event)
-            if (event.eventType in SCREEN_STATE_EVENT_TYPES) {
+            if (isScreenStateEventType(event.eventType)) {
                 events.add(
                     UsageEvent(event.eventType, event.timeStamp, event.packageName ?: "", "")
                 )
@@ -158,6 +177,10 @@ internal fun parseLastEvent(response: String): Result<JSONObject?> =
 /** Where a read resumes: the stored span to extend, if any, and the time to read from. */
 internal data class ResumePoint(val stored: ScreenStateSpan?, val begin: Long)
 
+// Longest lookback before a stored span's end when resuming: covers late-flushed UsageEvents
+// and small clock corrections without re-scanning hours of unchanged overnight history.
+internal const val SCREEN_STATE_RESCAN_LOOKBACK_MS = 5 * 60_000L
+
 /**
  * Where to resume after [last], the bucket's last event, or null if it cannot be placed in
  * time: reading the whole history again would add every span a second time.
@@ -170,7 +193,10 @@ internal fun resumePoint(last: JSONObject?): ResumePoint? {
     // that event, with the state unknown.
     val state = screenStateFromEventData(last.optJSONObject("data"))
         ?: return ResumePoint(stored = null, begin = end)
-    return ResumePoint(ScreenStateSpan(start, end, state), begin = start)
+    return ResumePoint(
+        ScreenStateSpan(start, end, state),
+        begin = maxOf(start, end - SCREEN_STATE_RESCAN_LOOKBACK_MS),
+    )
 }
 
 // aw-server-rust writes 0, 3, 6 or 9 fractional-second digits, so the pattern must accept any

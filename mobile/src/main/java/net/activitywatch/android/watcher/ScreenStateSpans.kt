@@ -31,6 +31,17 @@ internal val SCREEN_STATE_EVENT_TYPES = setOf(
     UsageEvents.Event.DEVICE_STARTUP,
 )
 
+/** Unboxed primitive check for tight UsageEvents iteration loops. */
+internal fun isScreenStateEventType(eventType: Int): Boolean = when (eventType) {
+    UsageEvents.Event.SCREEN_INTERACTIVE,
+    UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+    UsageEvents.Event.KEYGUARD_SHOWN,
+    UsageEvents.Event.KEYGUARD_HIDDEN,
+    UsageEvents.Event.DEVICE_SHUTDOWN,
+    UsageEvents.Event.DEVICE_STARTUP -> true
+    else -> false
+}
+
 /**
  * Turns screen and keyguard events into spans of constant state.
  *
@@ -105,8 +116,11 @@ internal fun parseScreenStateSpans(
     } else {
         sorted
     }
-    for ((at, sameMillisecond) in applied.groupBy { it.timeStamp }) {
-        for (event in sameMillisecond) {
+    var index = 0
+    while (index < applied.size) {
+        val at = applied[index].timeStamp
+        while (index < applied.size && applied[index].timeStamp == at) {
+            val event = applied[index++]
             when (event.eventType) {
                 UsageEvents.Event.SCREEN_INTERACTIVE -> interactive = true
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE -> interactive = false

@@ -41,9 +41,10 @@ class ScreenStateSpansTest {
         now: Long,
     ): List<ScreenStateSpan> = parseScreenStateSpans(events, stored, now).spans
 
-    // Reads the events at each of [readTimes] as the watcher does, from the start of the last
-    // stored span, and stores what each read emits as the server's heartbeat merge does with
-    // no pulse time: a span with the same data that starts within the last one extends it.
+    // Reads the events at each of [readTimes] as the watcher does, from the resume point of
+    // the last stored span, and stores what each read emits as the server's heartbeat merge
+    // does with no pulse time: a span with the same data that starts within the last one
+    // extends it.
     private fun readInSteps(
         events: List<UsageEvent>,
         readTimes: List<Long>,
@@ -51,7 +52,7 @@ class ScreenStateSpansTest {
         val stored = mutableListOf<ScreenStateSpan>()
         for (readAt in readTimes) {
             val last = stored.lastOrNull()
-            val begin = last?.start ?: 0L
+            val begin = last?.let { maxOf(it.start, it.end - SCREEN_STATE_RESCAN_LOOKBACK_MS) } ?: 0L
             val read = events.filter { it.timeStamp >= begin && it.timeStamp < readAt }
             for (span in spans(read, last, readAt)) {
                 val top = stored.lastOrNull()

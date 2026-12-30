@@ -95,18 +95,21 @@ internal class WriteFailureLog(private val log: (String) -> Unit = { Log.w(TAG, 
     private val failedInARow = HashMap<String, Int>()
 
     // Synchronized so that one instance can be shared by writers on several threads.
+    // Returns true when the write succeeded, false when the response carried an error.
     @Synchronized
-    fun record(bucketId: String, response: String?) {
+    fun record(bucketId: String, response: String?): Boolean {
         val error = writeErrorOf(response)
         val failed = failedInARow[bucketId] ?: 0
         if (error != null) {
             if (failed == 0) log("Writes to bucket '$bucketId' are failing: $error")
             failedInARow[bucketId] = failed + 1
+            return false
         } else if (failed > 0) {
             failedInARow.remove(bucketId)
             val writes = if (failed == 1) "write" else "writes"
             log("Writes to bucket '$bucketId' succeed again after $failed failed $writes")
         }
+        return true
     }
 }
 
@@ -322,10 +325,10 @@ class RustInterface(context: Context? = null) {
         duration: Double,
         data: JSONObject,
         pulsetime: Double = 60.0
-    ) {
+    ): Boolean {
         val event = Event(timestamp, duration, data)
         val msg = heartbeat(bucket_id, event.toString(), pulsetime)
-        writeFailures.record(bucket_id, msg)
+        return writeFailures.record(bucket_id, msg)
     }
 
     /**

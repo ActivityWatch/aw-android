@@ -15,6 +15,9 @@ import kotlinx.coroutines.*
 
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
+// Bounded overlap when resuming an empty unlock bucket so late-delivered KEYGUARD_HIDDEN
+// events dated just before the previous read ended are still collected.
+internal const val UNLOCK_RESCAN_LOOKBACK_MS = 5 * 60_000L
 
 class SessionEventWatcher(val context: Context) {
     // Lazy so constructing SessionEventWatcher on the main thread (e.g. from the
@@ -117,7 +120,8 @@ class SessionEventWatcher(val context: Context) {
             return 0
         }
         Log.i(TAG, "Processing session events...")
-        ScreenStateWatcher(context).sendSinceLastStored(ri)
+        val screenStateWatcher = ScreenStateWatcher(context)
+        val preparedScreen = screenStateWatcher.prepare(ri)
 
         // Create bucket for session events
         ri.createBucketsHelper(
@@ -130,6 +134,9 @@ class SessionEventWatcher(val context: Context) {
             getLastEvent(SESSION_BUCKET_ID) to getLastEvent(UNLOCK_BUCKET_ID)
         } catch (e: JSONException) {
             Log.w(TAG, "Skipping session batch after a failed cursor read", e)
+            if (preparedScreen != null) {
+                screenStateWatcher.finishStandalone(ri, preparedScreen)
+            }
             return 0
         }
         lastStoredData = lastSession?.optJSONObject("data")
@@ -141,10 +148,28 @@ class SessionEventWatcher(val context: Context) {
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
+        // An empty unlock bucket does not prove unlocks were already read (the process
+        // can stop between saving sessions and unlocks on the first ingest), so only
+        // bound an empty unlock bucket once a prior unlock read completed and persisted
+        // [AWPreferences.getLastUnlockIngestMs].
+        val prefs = net.activitywatch.android.AWPreferences(context)
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
-        val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart
-        )
+        val savedUnlockIngestMs = prefs.getLastUnlockIngestMs()
+        val unlocksSince = when {
+            lastUnlock != null -> queryStartAfter(lastUnlock)
+            savedUnlockIngestMs > 0L -> maxOf(0L, savedUnlockIngestMs - UNLOCK_RESCAN_LOOKBACK_MS)
+            else -> 0L
+        }
+        val batch = sessionParser.parseIngestBatchSince(
+            sessionsSince = startTimestamp,
+            unlocksSince = unlocksSince,
+            storedSessionStart = storedStart,
+            screenSince = preparedScreen?.resume?.begin,
+        ) ?: return 0
+
+        if (preparedScreen != null) {
+            screenStateWatcher.commit(ri, preparedScreen, batch.screenEvents, batch.queriedAt)
+        }
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps
 
@@ -157,9 +182,17 @@ class SessionEventWatcher(val context: Context) {
             eventsSent++
         }
         
+        var allUnlocksSaved = true
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
-            ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
+            if (!ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)) {
+                allUnlocksSaved = false
+            }
+        }
+        // Save the unlock-read watermark only after every unlock write succeeds so failed
+        // writes on an empty unlock bucket are retried on the next run.
+        if (allUnlocksSaved && batch.queriedAt > 0L) {
+            prefs.setLastUnlockIngestMs(batch.queriedAt)
         }
         
         Log.i(TAG, "Finished processing events, sent $eventsSent session events and ${unlockTimestamps.size} unlock events")
