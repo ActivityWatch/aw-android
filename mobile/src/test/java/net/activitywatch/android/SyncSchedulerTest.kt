@@ -273,26 +273,71 @@ class SyncSchedulerTest {
         SyncInterface::class.java.getDeclaredField("appContext").apply { isAccessible = true }.set(si, context)
         SyncInterface::class.java.getDeclaredField("legacyFoldersMigrated").apply { isAccessible = true }.set(si, true)
 
-        val completed = CountDownLatch(1)
-        val performSyncAsync = SyncInterface::class.java.getDeclaredMethod(
-            "performSyncAsync",
-            String::class.java,
-            Function2::class.java,
-            Boolean::class.javaPrimitiveType,
-            Function0::class.java,
-        ).apply { isAccessible = true }
+        val portField = ServerPort::class.java.getDeclaredField("value").apply { isAccessible = true }
+        val originalPort = portField.getInt(ServerPort)
+        val originalStarted = RustInterface.serverStarted
+        val serverSocket = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    socket.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = it.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                        out.flush()
+                    }
+                }
+            } catch (_: java.io.IOException) {
+            }
+        }.apply { isDaemon = true; start() }
 
-        performSyncAsync.invoke(
-            si,
-            "Test Sync",
-            { _: Boolean, _: String -> completed.countDown() },
-            false,
-            { """{"success":true,"message":"ok"}""" },
-        )
-        assertTrue(
-            "Sync completion callback must run without bouncing through Looper.getMainLooper()",
-            completed.await(5, TimeUnit.SECONDS),
-        )
+        val completed = CountDownLatch(1)
+        val syncFnRan = java.util.concurrent.atomic.AtomicBoolean(false)
+        val callbackSuccess = java.util.concurrent.atomic.AtomicReference<Boolean?>()
+        val callbackMessage = java.util.concurrent.atomic.AtomicReference<String?>()
+        try {
+            portField.setInt(ServerPort, serverSocket.localPort)
+            RustInterface.serverStarted = true
+
+            val performSyncAsync = SyncInterface::class.java.getDeclaredMethod(
+                "performSyncAsync",
+                String::class.java,
+                Function2::class.java,
+                Boolean::class.javaPrimitiveType,
+                Function0::class.java,
+            ).apply { isAccessible = true }
+
+            performSyncAsync.invoke(
+                si,
+                "Test Sync",
+                { success: Boolean, msg: String ->
+                    callbackSuccess.set(success)
+                    callbackMessage.set(msg)
+                    completed.countDown()
+                },
+                false,
+                {
+                    syncFnRan.set(true)
+                    """{"success":true,"message":"ok"}"""
+                },
+            )
+            assertTrue(
+                "Sync completion callback must run without bouncing through Looper.getMainLooper()",
+                completed.await(5, TimeUnit.SECONDS),
+            )
+            assertTrue("syncFn must run when server is ready", syncFnRan.get())
+            assertEquals("Expected successful callback, got: ${callbackMessage.get()}", true, callbackSuccess.get())
+        } finally {
+            RustInterface.serverStarted = originalStarted
+            portField.setInt(ServerPort, originalPort)
+            serverSocket.close()
+            serverThread.join(1000)
+        }
     }
 
     private fun readInitJob(scheduler: SyncScheduler): Job? =
