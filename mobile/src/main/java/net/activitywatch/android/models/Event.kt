@@ -28,7 +28,9 @@ data class Event(val timestamp: Instant, val duration: Double = 0.0, val data: J
                     appLabelCache?.put(packageName, resolved)
                     resolved
                 } catch (e: PackageManager.NameNotFoundException) {
-                    "Unknown ($packageName)"
+                    val fallback = "Unknown ($packageName)"
+                    appLabelCache?.put(packageName, fallback)
+                    fallback
                 }
             }
 

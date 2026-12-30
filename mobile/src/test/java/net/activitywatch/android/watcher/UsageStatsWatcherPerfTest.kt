@@ -104,6 +104,29 @@ class UsageStatsWatcherPerfTest {
     }
 
     @Test
+    @Config(shadows = [CountingPackageManagerShadow::class])
+    fun `Event fromUsageEvent caches fallback label for missing packages`() {
+        val pkg = "org.example.missing"
+        val usageEvent = ShadowUsageStatsManager.EventBuilder.buildEvent()
+            .setPackage(pkg)
+            .setClass("$pkg.MainActivity")
+            .setTimeStamp(1_700_000_000_000L)
+            .setEventType(UsageEvents.Event.ACTIVITY_RESUMED)
+            .build()
+
+        CountingPackageManagerShadow.calls = 0
+        CountingPackageManagerShadow.flags.clear()
+        val cache = HashMap<String, String>()
+
+        val first = Event.fromUsageEvent(usageEvent, app, appLabelCache = cache)
+        val second = Event.fromUsageEvent(usageEvent, app, appLabelCache = cache)
+
+        assertEquals("Unknown ($pkg)", first.data.getString("app"))
+        assertEquals("Unknown ($pkg)", second.data.getString("app"))
+        assertEquals(1, CountingPackageManagerShadow.calls)
+    }
+
+    @Test
     fun `MainActivity onResume skips overlapping import when prior resume import is active`() {
         net.activitywatch.android.AWPreferences(app).setFirstTimeRunFlag()
         net.activitywatch.android.AWPreferences(app).setDashboardAuthEnabled(false)
