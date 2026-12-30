@@ -58,7 +58,9 @@ internal object DatastoreStartup {
  * The state behind [DatastoreStartup], as a class so tests can use a fresh instance instead
  * of the process-wide one.
  */
-internal class DatastoreStartupGate {
+internal class DatastoreStartupGate(
+    private val runtime: NativeRuntimeInit = NativeRuntime,
+) {
     private val ready = CountDownLatch(1)
     @Volatile private var unsavedExistingData: Boolean? = null
 
@@ -66,6 +68,14 @@ internal class DatastoreStartupGate {
         val appContext = context.applicationContext
         thread(name = "hostname-rewrite") {
             try {
+                try {
+                    // Configure process-wide native env vars (including AW_SYNC_DIR) off the
+                    // main thread so slow external storage cannot freeze AWApplication.onCreate(),
+                    // while still completing before awaitReady() lets Rust/SQLite start.
+                    runtime.initProcessEnv(appContext)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Could not initialize native process environment", e)
+                }
                 val prefs = AWPreferences(appContext)
                 try {
                     // A failed save must not block the datastore: it only feeds a one-time

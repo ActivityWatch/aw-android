@@ -1,7 +1,10 @@
 package net.activitywatch.android
 
 import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
 import android.provider.Settings
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -272,5 +275,34 @@ class NativeRuntimeInitTest {
             setDataDir = { syncDataDirs.incrementAndGet() },
         )
         assertEquals(1, syncDataDirs.get())
+    }
+
+    @Test
+    fun datastoreStartupGate_initializesProcessEnvOffCallerThreadBeforeReady() {
+        val runtime = NativeRuntimeInit()
+        val gate = DatastoreStartupGate(runtime)
+        var syncDirThread: Thread? = null
+        val wrapped = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getExternalFilesDir(type: String?): File? {
+                syncDirThread = Thread.currentThread()
+                return super.getExternalFilesDir(type)
+            }
+        }
+        val expectedSyncDir = resolveSyncDirectory(app).absolutePath
+
+        gate.start(wrapped)
+        gate.awaitReady()
+
+        assertTrue(
+            "AW_SYNC_DIR resolution must run off the caller thread",
+            syncDirThread != null && syncDirThread !== Thread.currentThread(),
+        )
+        assertTrue(
+            "AW_SYNC_DIR must be configured before DatastoreStartupGate releases Rust startup",
+            ConfigureNativeTempDirsTest.RecordingOs.assignments.any {
+                it.first == "AW_SYNC_DIR" && it.second == expectedSyncDir
+            },
+        )
     }
 }
