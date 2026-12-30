@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.system.Os
 import android.util.Log
+import java.io.File
 
 private const val TAG = "NativeRuntimeInit"
 
@@ -28,14 +29,13 @@ internal open class NativeRuntimeInit {
 
     private var serverLibInitialized = false
     private var serverContextConfigured = false
+    private var lastHostnameOverride: String? = null
     private var syncLibInitialized = false
 
     fun initProcessEnv(context: Context) {
         val appContext = context.applicationContext ?: context
         synchronized(lock) {
-            ensureBacktraceEnvLocked()
-            ensureTempDirsEnvLocked(appContext)
-            ensureXdgEnvLocked(appContext)
+            ensureProcessEnvLocked(appContext)
         }
     }
 
@@ -49,42 +49,45 @@ internal open class NativeRuntimeInit {
     ) {
         val appContext = context?.let { it.applicationContext ?: it }
         synchronized(lock) {
-            // NOTE: This doesn't work in stripped release builds, kept for debug diagnostics.
-            ensureBacktraceEnvLocked()
             if (appContext != null) {
-                ensureTempDirsEnvLocked(appContext)
+                ensureProcessEnvLocked(appContext)
+            } else {
+                // NOTE: This doesn't work in stripped release builds, kept for debug diagnostics.
+                ensureBacktraceEnvLocked()
             }
             if (!serverLibInitialized) {
                 loadLib()
                 initNative()
                 serverLibInitialized = true
             }
-            if (appContext != null && !serverContextConfigured) {
-                setDataDir(appContext.filesDir.absolutePath)
-                readAppVersionString(appContext)?.let(setVersionOverride)
+            if (appContext != null) {
+                if (!serverContextConfigured) {
+                    setDataDir(appContext.filesDir.absolutePath)
+                    readAppVersionString(appContext)?.let(setVersionOverride)
+                    serverContextConfigured = true
+                }
                 // OS gethostname() is localhost on Android; buckets already use
                 // deviceHostname(). Without this, /api/0/info never matches the
                 // webui "this device" badge (ActivityWatch/aw-android#368).
-                setHostnameOverride(deviceHostname(appContext))
-                serverContextConfigured = true
+                // Refresh if the device is renamed while the process is running.
+                val hostname = deviceHostname(appContext)
+                if (hostname != lastHostnameOverride) {
+                    setHostnameOverride(hostname)
+                    lastHostnameOverride = hostname
+                }
             }
         }
     }
 
     fun ensureSyncInitialized(
         context: Context,
-        resolveSyncDir: (Context) -> String,
+        resolveSyncDir: (Context) -> String = { resolveSyncDirectory(it).absolutePath },
         loadLib: () -> Unit,
         setDataDir: (String) -> Unit,
     ): String {
         val appContext = context.applicationContext ?: context
         synchronized(lock) {
-            val resolvedSyncDir = cachedSyncDir ?: resolveSyncDir(appContext).also { cachedSyncDir = it }
-            if (!syncDirEnvSet) {
-                Os.setenv("AW_SYNC_DIR", resolvedSyncDir, true)
-                syncDirEnvSet = true
-            }
-            ensureXdgEnvLocked(appContext)
+            val resolvedSyncDir = ensureProcessEnvLocked(appContext, resolveSyncDir)
             if (!syncLibInitialized) {
                 loadLib()
                 // libaw_sync.so has its own ANDROID_DATA_DIR static; RustInterface.setDataDir
@@ -95,6 +98,28 @@ internal open class NativeRuntimeInit {
             }
             return resolvedSyncDir
         }
+    }
+
+    private fun ensureProcessEnvLocked(
+        context: Context,
+        resolveSyncDir: (Context) -> String = { resolveSyncDirectory(it).absolutePath },
+    ): String {
+        ensureBacktraceEnvLocked()
+        ensureTempDirsEnvLocked(context)
+        ensureXdgEnvLocked(context)
+        return ensureSyncDirEnvLocked(context, resolveSyncDir)
+    }
+
+    private fun ensureSyncDirEnvLocked(
+        context: Context,
+        resolveSyncDir: (Context) -> String,
+    ): String {
+        val resolvedSyncDir = cachedSyncDir ?: resolveSyncDir(context).also { cachedSyncDir = it }
+        if (!syncDirEnvSet) {
+            Os.setenv("AW_SYNC_DIR", resolvedSyncDir, true)
+            syncDirEnvSet = true
+        }
+        return resolvedSyncDir
     }
 
     private fun ensureBacktraceEnvLocked() {
@@ -146,3 +171,16 @@ internal open class NativeRuntimeInit {
 }
 
 internal object NativeRuntime : NativeRuntimeInit()
+
+internal fun resolveSyncDirectory(context: Context): File {
+    val preferredDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "sync")
+    if (preferredDir.exists() || preferredDir.mkdirs()) {
+        return preferredDir
+    }
+
+    val fallbackDir = File(context.filesDir, "sync")
+    if (!fallbackDir.exists() && !fallbackDir.mkdirs()) {
+        Log.e(TAG, "Failed to create sync directory: ${fallbackDir.absolutePath}")
+    }
+    return fallbackDir
+}

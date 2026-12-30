@@ -238,24 +238,10 @@ class SyncInterface(context: Context) {
     init {
         syncDir = NativeRuntime.ensureSyncInitialized(
             context = appContext,
-            resolveSyncDir = { resolveSyncDirectory(it).absolutePath },
             loadLib = { System.loadLibrary("aw_sync") },
             setDataDir = ::setDataDir,
         )
         Log.i(TAG, "aw-sync initialized with sync dir: $syncDir")
-    }
-
-    private fun resolveSyncDirectory(context: Context): File {
-        val preferredDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "sync")
-        if (preferredDir.exists() || preferredDir.mkdirs()) {
-            return preferredDir
-        }
-
-        val fallbackDir = File(context.filesDir, "sync")
-        if (!fallbackDir.exists() && !fallbackDir.mkdirs()) {
-            Log.e(TAG, "Failed to create sync directory: ${fallbackDir.absolutePath}")
-        }
-        return fallbackDir
     }
     
     // Native JNI functions
