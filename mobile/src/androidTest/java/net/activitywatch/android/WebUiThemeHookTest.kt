@@ -142,7 +142,24 @@ class WebUiThemeHookTest {
     fun unrelatedHeadMutationsSkipBridgeReportsWhileDarkStylesheetLinkReportsOnce() {
         withPage { view ->
             try {
-                evaluate(view, "localStorage.removeItem('theme');")
+                // Force a fixed light system preference so `auto` starts at light even on dark-mode devices,
+                // ensuring appending dark.css tests a real light -> dark transition.
+                evaluate(
+                    view,
+                    """
+                    window.matchMedia = function () {
+                      return {
+                        matches: false,
+                        media: '',
+                        addEventListener: function () {},
+                        removeEventListener: function () {},
+                        addListener: function () {},
+                        removeListener: function () {}
+                      };
+                    };
+                    localStorage.removeItem('theme');
+                    """.trimIndent(),
+                )
                 evaluate(view, ANDROID_THEME_HOOK_JS)
                 evaluate(
                     view,
