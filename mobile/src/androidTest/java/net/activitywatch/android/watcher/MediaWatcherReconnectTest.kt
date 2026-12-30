@@ -142,7 +142,9 @@ class MediaWatcherReconnectTest {
             )
         } finally {
             sessions.forEach { it.release() }
-            if (!hadListener) {
+            if (hadListener) {
+                shell("cmd notification allow_listener $component")
+            } else {
                 shell("cmd notification disallow_listener $component")
             }
         }
