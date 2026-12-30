@@ -76,4 +76,68 @@ class MediaPlaybackSegmentsTest {
 
         assertEquals(listOf(Emitted(0, 10.0, "song"), Emitted(10, 0.0, "song")), emitted)
     }
+
+    @Test
+    fun pausedStateIsNotReEmittedAfterEndAll() {
+        observe("music", "song", playing = false, seconds = 10)
+        segments.endAll(at(20))
+        observe("music", "song", playing = false, seconds = 30)
+
+        assertEquals(listOf(Emitted(10, 0.0, "song")), emitted)
+    }
+
+    @Test
+    fun playingSegmentSplitsAcrossEndAll() {
+        observe("music", "song", playing = true, seconds = 0)
+        segments.endAll(at(20))
+        observe("music", "song", playing = true, seconds = 30)
+        segments.endAll(at(50))
+
+        assertEquals(
+            listOf(Emitted(0, 20.0, "song"), Emitted(30, 20.0, "song")),
+            emitted,
+        )
+    }
+
+    @Test
+    fun initialInactiveObservationSeedsDeduplicationWithoutEmitting() {
+        segments.observe(
+            "music", "music|song|paused", JSONObject().put("title", "song"),
+            playing = false, now = at(10), emitInactive = false,
+        )
+        assertEquals(emptyList<Emitted>(), emitted)
+
+        // Live redundant callback for the same unchanged paused state stays suppressed.
+        observe("music", "song", playing = false, seconds = 20)
+        assertEquals(emptyList<Emitted>(), emitted)
+
+        // Real play -> pause transition still records both events.
+        observe("music", "song", playing = true, seconds = 30)
+        observe("music", "song", playing = false, seconds = 45)
+        assertEquals(listOf(Emitted(30, 15.0, "song"), Emitted(45, 0.0, "song")), emitted)
+    }
+
+    @Test
+    fun pruneForgetsInactivePlayersAbsentFromActiveSet() {
+        observe("music", "song", playing = false, seconds = 10)
+        observe("podcast", "ep", playing = false, seconds = 12)
+        segments.endAll(at(20))
+        observe("audiobook", "book", playing = true, seconds = 25)
+
+        segments.prune(setOf("music"))
+
+        observe("music", "song", playing = false, seconds = 30)
+        observe("podcast", "ep", playing = false, seconds = 32)
+        segments.endAll(at(45))
+
+        assertEquals(
+            listOf(
+                Emitted(10, 0.0, "song"),
+                Emitted(12, 0.0, "ep"),
+                Emitted(32, 0.0, "ep"),
+                Emitted(25, 20.0, "book"),
+            ),
+            emitted,
+        )
+    }
 }
