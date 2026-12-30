@@ -134,6 +134,7 @@ class SyncSettingsActivity : AppCompatActivity() {
 
     // Main thread only. Last resolved (uri, displayName), so resumes don't re-query the provider.
     private var resolvedDirName: Pair<String, String>? = null
+    private var resolvingDirUri: String? = null
     private var displayNameJob: Job? = null
 
     private val syncStatusReceiver = object : BroadcastReceiver() {
@@ -319,6 +320,7 @@ class SyncSettingsActivity : AppCompatActivity() {
         val uriStr = prefs.getSyncDirUri()
         if (uriStr == null) {
             displayNameJob?.cancel()
+            resolvingDirUri = null
             resolvedDirName = null
             tvSyncDirStatus.text =
                 "No sync directory configured. Tap \"Choose Directory\" to select one accessible to Syncthing or other sync tools."
@@ -329,18 +331,32 @@ class SyncSettingsActivity : AppCompatActivity() {
             tvSyncDirStatus.text = "Directory: ${cached.second}"
             return
         }
+        if (displayNameJob?.isActive == true && resolvingDirUri == uriStr) {
+            return
+        }
         // The display name comes from the DocumentsProvider over Binder, which can block for
         // a long time (cloud providers, cold start). Show the URI now and resolve off the UI thread.
         tvSyncDirStatus.text = "Directory: $uriStr"
         displayNameJob?.cancel()
+        resolvingDirUri = uriStr
         val appContext = applicationContext
         displayNameJob = lifecycleScope.launch {
-            val name = withContext(Dispatchers.IO) {
-                resolveDisplayName(appContext, Uri.parse(uriStr))
-            } ?: uriStr
-            if (prefs.getSyncDirUri() == uriStr) {
-                resolvedDirName = uriStr to name
-                tvSyncDirStatus.text = "Directory: $name"
+            try {
+                val resolved = withContext(Dispatchers.IO) {
+                    resolveDisplayName(appContext, Uri.parse(uriStr))
+                }
+                if (prefs.getSyncDirUri() == uriStr) {
+                    if (resolved != null) {
+                        resolvedDirName = uriStr to resolved
+                        tvSyncDirStatus.text = "Directory: $resolved"
+                    } else {
+                        tvSyncDirStatus.text = "Directory: $uriStr"
+                    }
+                }
+            } finally {
+                if (resolvingDirUri == uriStr) {
+                    resolvingDirUri = null
+                }
             }
         }
     }
