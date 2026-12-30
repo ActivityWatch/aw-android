@@ -42,6 +42,7 @@ class FailedEventReadTest {
     fun setup() {
         AndroidThreeTen.init(context)
         Datastore.failedBucket = null
+        Datastore.failUnlockWrite = false
         Datastore.stored = "[]"
         Datastore.perBucketStored.clear()
         Datastore.inserted = 0
@@ -209,9 +210,82 @@ class FailedEventReadTest {
 
         assertEquals(1, UsageSource.queries)
         assertEquals(
-            "Completed empty unlock read must bound the next query by the saved watermark",
-            minOf(storedEpochMs - net.activitywatch.android.parser.LIFECYCLE_LOOKBACK, savedWatermark),
+            "Completed empty unlock read must bound the next query with a lookback window",
+            minOf(
+                storedEpochMs - net.activitywatch.android.parser.LIFECYCLE_LOOKBACK,
+                maxOf(0L, savedWatermark - UNLOCK_RESCAN_LOOKBACK_MS),
+            ),
             UsageSource.lastBeginTime,
+        )
+    }
+
+    @Test
+    fun emptyUnlockBucket_keepsLookbackWindowForLateUnlocks() {
+        val prefs = net.activitywatch.android.AWPreferences(context)
+        val savedWatermark = System.currentTimeMillis()
+        val lateUnlockMs = savedWatermark - 30_000L
+        prefs.setLastUnlockIngestMs(savedWatermark)
+        Datastore.perBucketStored[SESSION_BUCKET_ID] =
+            """[{"timestamp":"$previous","duration":30,"data":{"app":"Notes","package":"org.example.notes"}}]"""
+        Datastore.perBucketStored[UNLOCK_BUCKET_ID] = "[]"
+
+        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val lateUnlock = UsageEvents.Event().apply {
+            org.robolectric.util.ReflectionHelpers.setField(this, "mTimeStamp", lateUnlockMs)
+            org.robolectric.util.ReflectionHelpers.setField(this, "mEventType", UsageEvents.Event.KEYGUARD_HIDDEN)
+            org.robolectric.util.ReflectionHelpers.setField(this, "mPackage", "android")
+        }
+        shadowOf(usageStatsManager).addEvent(lateUnlock)
+
+        val watcher = SessionEventWatcher(context)
+        injectDatastore(watcher)
+        watcher.processEventsSinceLastUpdate()
+
+        assertEquals(
+            "Lookback window must still collect unlocks dated just before the saved watermark",
+            listOf(lateUnlockMs),
+            Datastore.heartbeats.filter { it.bucketId == UNLOCK_BUCKET_ID }.map { it.timestamp.toEpochMilli() },
+        )
+    }
+
+    @Test
+    fun failedUnlockWrite_doesNotAdvanceSavedUnlockWatermarkAndRetries() {
+        val prefs = net.activitywatch.android.AWPreferences(context)
+        val unlockMs = previous.toEpochMilli() - 60_000L
+        Datastore.perBucketStored[SESSION_BUCKET_ID] =
+            """[{"timestamp":"$previous","duration":30,"data":{"app":"Notes","package":"org.example.notes"}}]"""
+        Datastore.perBucketStored[UNLOCK_BUCKET_ID] = "[]"
+        Datastore.failUnlockWrite = true
+
+        val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val unlockEvent = UsageEvents.Event().apply {
+            org.robolectric.util.ReflectionHelpers.setField(this, "mTimeStamp", unlockMs)
+            org.robolectric.util.ReflectionHelpers.setField(this, "mEventType", UsageEvents.Event.KEYGUARD_HIDDEN)
+            org.robolectric.util.ReflectionHelpers.setField(this, "mPackage", "android")
+        }
+        shadowOf(usageStatsManager).addEvent(unlockEvent)
+
+        val watcher = SessionEventWatcher(context)
+        injectDatastore(watcher)
+        watcher.processEventsSinceLastUpdate()
+
+        assertEquals(
+            "Failed unlock write must not advance the saved unlock watermark",
+            0L,
+            prefs.getLastUnlockIngestMs(),
+        )
+
+        Datastore.failUnlockWrite = false
+        watcher.processEventsSinceLastUpdate()
+
+        assertEquals(
+            "Retried run must persist the previously failed unlock",
+            listOf(unlockMs),
+            Datastore.heartbeats.filter { it.bucketId == UNLOCK_BUCKET_ID }.map { it.timestamp.toEpochMilli() },
+        )
+        assertTrue(
+            "Successful retry must advance the saved unlock watermark",
+            prefs.getLastUnlockIngestMs() > 0L,
         )
     }
 
@@ -309,6 +383,7 @@ class FailedEventReadTest {
     class Datastore {
         companion object {
             var failedBucket: String? = null
+            var failUnlockWrite = false
             var stored = "[]"
             val perBucketStored = mutableMapOf<String, String>()
             var inserted = 0
@@ -351,8 +426,16 @@ class FailedEventReadTest {
         }
 
         @Implementation
-        fun heartbeatHelper(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject, pulsetime: Double) {
+        fun heartbeatHelper(
+            bucketId: String,
+            timestamp: Instant,
+            duration: Double,
+            data: JSONObject,
+            pulsetime: Double,
+        ): Boolean {
+            if (failUnlockWrite && bucketId == UNLOCK_BUCKET_ID) return false
             heartbeats.add(RecordedEvent(bucketId, timestamp, duration, data))
+            return true
         }
     }
 }

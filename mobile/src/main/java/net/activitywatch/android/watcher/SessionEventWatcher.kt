@@ -15,6 +15,9 @@ import kotlinx.coroutines.*
 
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
+// Bounded overlap when resuming an empty unlock bucket so late-delivered KEYGUARD_HIDDEN
+// events dated just before the previous read ended are still collected.
+internal const val UNLOCK_RESCAN_LOOKBACK_MS = 5 * 60_000L
 
 class SessionEventWatcher(val context: Context) {
     // Lazy so constructing SessionEventWatcher on the main thread (e.g. from the
@@ -154,7 +157,7 @@ class SessionEventWatcher(val context: Context) {
         val savedUnlockIngestMs = prefs.getLastUnlockIngestMs()
         val unlocksSince = when {
             lastUnlock != null -> queryStartAfter(lastUnlock)
-            savedUnlockIngestMs > 0L -> savedUnlockIngestMs
+            savedUnlockIngestMs > 0L -> maxOf(0L, savedUnlockIngestMs - UNLOCK_RESCAN_LOOKBACK_MS)
             else -> 0L
         }
         val batch = sessionParser.parseIngestBatchSince(
@@ -179,12 +182,16 @@ class SessionEventWatcher(val context: Context) {
             eventsSent++
         }
         
+        var allUnlocksSaved = true
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
-            ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
+            if (!ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)) {
+                allUnlocksSaved = false
+            }
         }
-        // Save the unlock-read watermark only after every unlock in this batch is persisted.
-        if (batch.queriedAt > 0L) {
+        // Save the unlock-read watermark only after every unlock write succeeds so failed
+        // writes on an empty unlock bucket are retried on the next run.
+        if (allUnlocksSaved && batch.queriedAt > 0L) {
             prefs.setLastUnlockIngestMs(batch.queriedAt)
         }
         
