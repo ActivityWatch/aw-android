@@ -113,4 +113,45 @@ class AlarmReceiverFinishOnceTest {
         assertTrue("Detached ingest must still complete after broadcast finishes", completed.await(2, TimeUnit.SECONDS))
         assertTrue(uncaught.isEmpty())
     }
+
+    @Test
+    fun blockingHeartbeatPastBudget_logsLateUnsatisfiedLinkErrorAndFinishesOnce() = runBlocking {
+        val finishCalls = AtomicInteger(0)
+        val finished = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val errorLogged = CountDownLatch(1)
+        val linkError = UnsatisfiedLinkError("missing libaw_server")
+        val trackingLog: (String, Throwable?) -> Unit = { msg, err ->
+            logged.add(msg to err)
+            if (err === linkError) {
+                errorLogged.countDown()
+            }
+        }
+
+        val job = launchAlarmHeartbeats(
+            finish = {
+                finishCalls.incrementAndGet()
+                finished.countDown()
+            },
+            budgetMs = 150L,
+            scope = scope(),
+            log = trackingLog,
+            work = {
+                release.await()
+                throw linkError
+            },
+        )
+
+        try {
+            assertTrue("Broadcast must finish within timeout budget", finished.await(2, TimeUnit.SECONDS))
+            job.join()
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue("Late UnsatisfiedLinkError must be logged", errorLogged.await(2, TimeUnit.SECONDS))
+        assertEquals(1, finishCalls.get())
+        assertTrue(logged.any { it.second === linkError })
+        assertTrue(uncaught.isEmpty())
+    }
 }
