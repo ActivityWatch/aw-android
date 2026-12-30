@@ -180,6 +180,72 @@ class MediaWatcherPerfTest {
         }
     }
 
+    @Test
+    @Config(shadows = [MediaWatcherLifecycleTest.FakeRustInterface::class])
+    fun `polling while player B plays does not make player A re-emit an unchanged pause`() {
+        val context = RuntimeEnvironment.getApplication()
+        val service = Robolectric.buildService(MediaWatcher::class.java).get()
+        val handler = Handler(Looper.getMainLooper())
+        val pollingRunnable = Runnable {}
+        val emitted = mutableListOf<Pair<String, String>>()
+        val segments = MediaPlaybackSegments<MediaSession.Token> { _, _, data ->
+            emitted += data.getString("title") to data.getString("state")
+        }
+        field("segments").set(service, segments)
+        field("handler").set(service, handler)
+        field("pollingRunnable").set(service, pollingRunnable)
+        field("ri").set(service, RustInterface(context))
+        field("connected").set(service, true)
+        ReflectionHelpers.setField(service, "mBase", context)
+
+        val playerA = MediaSession(context, "player-a")
+        val playerB = MediaSession(context, "player-b")
+        try {
+            val metaA = trackMetadata("Track A")
+            val metaB = trackMetadata("Track B")
+            shadowOf(playerA.controller).setPackageName(context.packageName)
+            shadowOf(playerB.controller).setPackageName(context.packageName)
+            shadowOf(playerA.controller).setMetadata(metaA)
+            shadowOf(playerB.controller).setMetadata(metaB)
+            shadowOf(playerA.controller).setPlaybackState(playbackState(PlaybackState.STATE_PLAYING))
+            shadowOf(playerB.controller).setPlaybackState(playbackState(PlaybackState.STATE_PLAYING))
+
+            val onSessionsChanged = MediaWatcher::class.java.getDeclaredMethod(
+                "onActiveSessionsChanged", List::class.java,
+            ).apply { isAccessible = true }
+            val poll = MediaWatcher::class.java.getDeclaredMethod("pollActiveSessions").apply { isAccessible = true }
+
+            onSessionsChanged.invoke(service, listOf(playerA.controller, playerB.controller))
+
+            @Suppress("UNCHECKED_CAST")
+            val callbacks = field("activeCallbacks").get(service) as Map<MediaSession.Token, MediaController.Callback>
+            val callbackA = callbacks.getValue(playerA.controller.sessionToken)
+
+            // Player A pauses while Player B keeps playing.
+            val pausedState = playbackState(PlaybackState.STATE_PAUSED)
+            shadowOf(playerA.controller).setPlaybackState(pausedState)
+            callbackA.onPlaybackStateChanged(pausedState)
+            assertEquals(1, emitted.count { it == ("Track A" to "paused") })
+
+            // Poll runs because Player B is still playing.
+            poll.invoke(service)
+            assertTrue(handler.hasCallbacks(pollingRunnable))
+
+            // Identical paused callback/metadata from Player A must not emit a duplicate pause event.
+            callbackA.onPlaybackStateChanged(pausedState)
+            callbackA.onMetadataChanged(metaA)
+            assertEquals(
+                "Unchanged pause for Player A must not be re-emitted after polling",
+                1,
+                emitted.count { it == ("Track A" to "paused") },
+            )
+        } finally {
+            playerA.release()
+            playerB.release()
+            (field("handlerThread").get(service) as android.os.HandlerThread).quitSafely()
+        }
+    }
+
     @Implements(MediaController::class)
     class CountingControllerShadow : ShadowMediaController() {
         companion object {

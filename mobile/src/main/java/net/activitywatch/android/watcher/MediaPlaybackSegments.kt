@@ -59,6 +59,14 @@ internal class MediaPlaybackSegments<P>(
     }
 
     /**
+     * Writes and forgets the player's open segment while preserving its last observed
+     * state key, so polling a paused still-active session never re-emits the same pause.
+     */
+    fun closeOpenSegment(player: P, now: Instant) {
+        open.remove(player)?.let { flush(it, now) }
+    }
+
+    /**
      * Writes and forgets the player's open segment: its session went away, or it reported
      * something that isn't recognisable playback (no metadata, an unknown state).
      */

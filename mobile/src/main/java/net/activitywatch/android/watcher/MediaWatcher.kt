@@ -338,8 +338,10 @@ class MediaWatcher : NotificationListenerService() {
         }
         // Check playback state before fetching controller.metadata so idle/paused sessions
         // never parcel MediaMetadata (and embedded album-art Bitmaps) across Binder.
+        // Keep the session's lastStateKeys entry intact so identical pause callbacks
+        // aren't emitted again while another player keeps polling active.
         if (onlyPlaying && state.state != PlaybackState.STATE_PLAYING) {
-            segments.end(controller.sessionToken, Instant.now())
+            segments.closeOpenSegment(controller.sessionToken, Instant.now())
             syncPollingSchedule()
             return
         }
