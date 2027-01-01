@@ -38,7 +38,12 @@ private fun extractTextByViewId(
     val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
     try {
         val node = nodes.firstOrNull()
-        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
+        return takeUrlBarText(
+            node?.text?.toString(),
+            isFocused = node?.isFocused == true,
+            ignoreFocused = ignoreFocused,
+            isPlaceholder = node?.isShowingHintText == true,
+        )
     } finally {
         nodes.forEach { it.recycle() }
         source.recycle()
@@ -190,6 +195,7 @@ class WebWatcher : AccessibilityService() {
         }
     }
 
+    // Returns null when no address could be read, NO_PAGE when the address bar says no page is open.
     // Applies stripProtocol uniformly to whatever extractor matched, so the logged url is
     // formatted identically no matter which browser/view-variant produced it.
     private fun extractUrl(packageName: String, event: AccessibilityEvent): String? = when (packageName) {
@@ -367,6 +373,8 @@ class WebWatcher : AccessibilityService() {
                         handleUrl(null, newBrowser = null)
                     }
                 }
+            } else if (newUrl == NO_PAGE) {
+                handleUrl(null, newBrowser = null)
             } else {
                 handleUrl(newUrl, newBrowser = browser)
                 rememberPageWindow(event.windowId, browser)

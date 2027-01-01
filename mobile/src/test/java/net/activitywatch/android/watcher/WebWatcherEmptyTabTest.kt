@@ -1,0 +1,83 @@
+package net.activitywatch.android.watcher
+
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowAccessibilityNodeInfo
+
+// Robolectric's node has no lookup by view id, which the Chromium extractor uses.
+@Implements(AccessibilityNodeInfo::class)
+class NodeWithIdLookup : ShadowAccessibilityNodeInfo() {
+    @RealObject private lateinit var node: AccessibilityNodeInfo
+
+    @Implementation
+    fun findAccessibilityNodeInfosByViewId(viewId: String): List<AccessibilityNodeInfo> =
+        (0 until node.childCount).map { node.getChild(it) }.filter { it.viewIdResourceName == viewId }
+}
+
+// An empty private tab shows the address bar's placeholder, which Android reports as its text.
+// It was recorded as a website called "Search or type web address".
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = android.app.Application::class, shadows = [NodeWithIdLookup::class])
+class WebWatcherEmptyTabTest {
+    private val chrome = "com.android.chrome"
+    // Do not call onCreate: the native datastore and installed-package query are unrelated.
+    private val service = Robolectric.buildService(WebWatcher::class.java).get()
+
+    private val tracker = WebWatcher::class.java.getDeclaredField("sessionTracker")
+        .apply { isAccessible = true }.get(service) as BrowserSessionTracker
+
+    private fun addressBar(text: String, placeholder: Boolean = false, focused: Boolean = false) {
+        val root = AccessibilityNodeInfo.obtain().apply { packageName = chrome }
+        val bar = AccessibilityNodeInfo.obtain().apply {
+            packageName = chrome
+            viewIdResourceName = "$chrome:id/url_bar"
+            this.text = text
+            isShowingHintText = placeholder
+            isFocused = focused
+        }
+        shadowOf(root).addChild(bar)
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            .apply { packageName = chrome }
+        shadowOf(event).setSourceNode(root)
+        service.onAccessibilityEvent(event)
+    }
+
+    @Test
+    fun `an empty tab ends the visit and starts none`() {
+        addressBar("example.org")
+        assertEquals(chrome, tracker.currentBrowser)
+
+        addressBar("Search or type web address", placeholder = true)
+
+        assertNull(tracker.currentBrowser)
+        assertNull(tracker.handleUrl(null, null))
+    }
+
+    @Test
+    fun `a page opened in the empty tab starts a visit`() {
+        addressBar("Search or type web address", placeholder = true)
+        addressBar("example.org")
+
+        assertEquals("example.org", tracker.handleUrl(null, null)?.url)
+    }
+
+    @Test
+    fun `the placeholder in a focused address bar keeps the visit`() {
+        addressBar("example.org")
+
+        addressBar("Search or type web address", placeholder = true, focused = true)
+
+        assertEquals("example.org", tracker.handleUrl(null, null)?.url)
+    }
+}

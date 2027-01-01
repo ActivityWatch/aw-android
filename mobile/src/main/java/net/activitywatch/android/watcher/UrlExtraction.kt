@@ -25,8 +25,25 @@ internal val stripProtocol: (String) -> String = { url ->
 internal fun processExtractedText(rawText: String?): String? =
     rawText?.takeIf { it.isNotBlank() }
 
+// Returned instead of an address when the address bar is there but no page is open, as in an
+// empty private tab. Unlike null (no address bar found), it ends the visit in progress.
+// processExtractedText never returns a blank address, so the two cannot be confused.
+internal const val NO_PAGE = ""
+
 // Chrome's focused omnibox holds typed text and the "Search or type URL"
 // placeholder (aw-android#409). Brave already skips that node; this is the
 // same skip without depending on AccessibilityNodeInfo.
-internal fun takeUrlBarText(rawText: String?, isFocused: Boolean, ignoreFocused: Boolean): String? =
-    if (ignoreFocused && isFocused) null else processExtractedText(rawText)
+//
+// Android reports a field's placeholder as its text. It is never an address. With the focus,
+// the user may be about to type over an open page, so the visit goes on; without it, no page
+// is open.
+internal fun takeUrlBarText(
+    rawText: String?,
+    isFocused: Boolean,
+    ignoreFocused: Boolean,
+    isPlaceholder: Boolean = false,
+): String? = when {
+    isPlaceholder -> if (isFocused) null else NO_PAGE
+    ignoreFocused && isFocused -> null
+    else -> processExtractedText(rawText)
+}
