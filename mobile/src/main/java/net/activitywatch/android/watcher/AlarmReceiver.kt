@@ -37,11 +37,12 @@ internal fun launchAlarmHeartbeats(
     }
 }
 
-internal fun handleBootCompleted(context: Context) {
-    Log.w(TAG, "Received BOOT_COMPLETED, setting up alarms and starting background service")
+/** Alarms and service after a boot or an app update; [origin] says which. */
+internal fun startInBackground(context: Context, origin: String) {
+    Log.w(TAG, "Setting up alarms and starting background service after: $origin")
     UsageStatsWatcher(context).setupAlarm()
 
-    // Re-arm the fallback sync alarm directly on boot: AlarmManager alarms do not survive
+    // Re-arm the fallback sync alarm directly: AlarmManager alarms do not survive
     // reboots, and on Android 12+/14+ startForegroundService(BackgroundService) can be
     // rejected from BOOT_COMPLETED, in which case SyncScheduler.start() never runs.
     if (AWPreferences(context).isSyncEnabled()) {
@@ -59,7 +60,7 @@ internal fun handleBootCompleted(context: Context) {
             SYNC_INTERVAL_MS,
             pi,
         )
-        Log.i(TAG, "Re-armed fallback sync alarm after boot")
+        Log.i(TAG, "Re-armed fallback sync alarm after $origin")
     }
 
     val serviceIntent = Intent(
@@ -68,7 +69,7 @@ internal fun handleBootCompleted(context: Context) {
     ).apply {
         putExtra(
             net.activitywatch.android.BackgroundService.EXTRA_START_ORIGIN,
-            net.activitywatch.android.BackgroundService.START_ORIGIN_BOOT,
+            origin,
         )
     }
     try {
@@ -80,7 +81,7 @@ internal fun handleBootCompleted(context: Context) {
     } catch (e: IllegalStateException) {
         // Covers ForegroundServiceStartNotAllowedException (API 31+, subclass of
         // IllegalStateException) without referencing an API 31 class on API 26-30.
-        Log.e(TAG, "Foreground-service start rejected after boot; service remains stopped", e)
+        Log.e(TAG, "Foreground-service start rejected after $origin; service remains stopped", e)
     }
 }
 
@@ -88,7 +89,7 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Log.w(TAG, "AlarmReceiver called")
         if (intent.action == "android.intent.action.BOOT_COMPLETED") {
-            handleBootCompleted(context)
+            startInBackground(context, net.activitywatch.android.BackgroundService.START_ORIGIN_BOOT)
         } else if (intent.action == "net.activitywatch.android.watcher.LOG_DATA") {
             Log.w(TAG, "Action ${intent.action}, running sendHeartbeats")
             if (UsageStatsWatcher.isUsageAllowed(context)) {

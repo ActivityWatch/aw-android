@@ -100,4 +100,26 @@ class AlarmReceiverBootTest {
             }
         )
     }
+
+    @Test
+    fun appUpdate_startsTheServiceAndTheHourlyAlarmAgain() {
+        val updated = Intent(Intent.ACTION_MY_PACKAGE_REPLACED).setPackage(app.packageName)
+        val receivers = app.packageManager.queryBroadcastReceivers(updated, 0).map { it.activityInfo.name }
+        assertEquals("The manifest decides who hears of it", listOf(BootReceiver::class.java.name), receivers)
+
+        BootReceiver().onReceive(app, updated)
+
+        val service = shadowOf(app).nextStartedService
+        assertEquals(BackgroundService::class.java.name, service?.component?.className)
+        assertEquals(
+            BackgroundService.START_ORIGIN_UPDATE,
+            service.getStringExtra(BackgroundService.EXTRA_START_ORIGIN),
+        )
+        val alarmManager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        assertTrue(
+            shadowOf(alarmManager).scheduledAlarms.any { alarm ->
+                shadowOf(alarm.operation).savedIntent.action == "net.activitywatch.android.watcher.LOG_DATA"
+            }
+        )
+    }
 }

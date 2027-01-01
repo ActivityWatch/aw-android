@@ -39,6 +39,7 @@ class BackgroundService : Service() {
         const val EXTRA_START_ORIGIN = "net.activitywatch.android.extra.START_ORIGIN"
         const val START_ORIGIN_ACTIVITY = "activity"
         const val START_ORIGIN_BOOT = "boot"
+        const val START_ORIGIN_UPDATE = "app-update"
         const val START_ORIGIN_SETTINGS = "settings"
         const val START_ORIGIN_SYSTEM_RESTART = "system-restart"
 
