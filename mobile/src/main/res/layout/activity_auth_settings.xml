@@ -22,7 +22,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Require API Authentication"
+                android:text="@string/auth_require_authentication"
                 android:textAppearance="?android:attr/textAppearanceListItem" />
 
             <androidx.appcompat.widget.SwitchCompat
@@ -40,14 +40,14 @@
             android:layout_marginBottom="24dp"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorSecondary"
-            android:text="Checking…" />
+            android:text="@string/auth_status_checking" />
 
         <!-- API key section -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="Current API Key"
+            android:text="@string/auth_current_api_key"
             android:textAppearance="?android:attr/textAppearanceListItemSmall" />
 
         <TextView
@@ -61,7 +61,7 @@
             android:paddingVertical="10dp"
             android:textAppearance="?android:attr/textAppearanceMedium"
             android:textIsSelectable="true"
-            android:text="(none)" />
+            android:text="@string/auth_api_key_none" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -75,7 +75,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:layout_marginEnd="8dp"
-                android:text="Copy Key"
+                android:text="@string/auth_copy_key"
                 style="@style/Widget.AppCompat.Button.Borderless" />
 
             <Button
@@ -83,7 +83,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Regenerate Key"
+                android:text="@string/auth_regenerate_key"
                 style="@style/Widget.AppCompat.Button" />
 
         </LinearLayout>
@@ -97,7 +97,7 @@
             android:layout_height="wrap_content"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorSecondary"
-            android:text="When enabled, ActivityWatch clients (browser, desktop app) must include this key to access data. Use the key in the URL:\n\nhttp://localhost:5600/?token=YOUR_KEY\n\nChanges take effect after restarting the app." />
+            android:text="@string/auth_help_text" />
 
     </LinearLayout>
 </ScrollView>

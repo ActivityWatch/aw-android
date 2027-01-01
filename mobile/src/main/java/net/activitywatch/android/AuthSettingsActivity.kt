@@ -64,7 +64,7 @@ class AuthSettingsActivity : AppCompatActivity() {
 
         supportActionBar?.apply {
             setDisplayHomeAsUpEnabled(true)
-            title = "API Authentication"
+            title = getString(R.string.api_authentication)
         }
 
         configManager = ConfigManager(this)
@@ -72,12 +72,7 @@ class AuthSettingsActivity : AppCompatActivity() {
         tvApiKey = findViewById(R.id.tv_api_key)
         tvStatus = findViewById(R.id.tv_status)
         tvHelp = findViewById(R.id.tv_help)
-        tvHelp.text = (
-            "When enabled, ActivityWatch clients (browser, desktop app) must include " +
-            "this key to access data. Use the key in the URL:\n\n" +
-            "http://localhost:${ServerPort.value}/?token=YOUR_KEY\n\n" +
-            "Changes take effect after restarting the app."
-        )
+        tvHelp.text = getString(R.string.auth_help_text_format, ServerPort.value.toString())
         btnCopy = findViewById(R.id.btn_copy_key)
         btnRegenerate = findViewById(R.id.btn_regenerate_key)
         switchAuthEnabled = findViewById(R.id.switch_auth_enabled)
@@ -92,14 +87,14 @@ class AuthSettingsActivity : AppCompatActivity() {
                 val key = withContext(Dispatchers.IO) { configManager.readAuthConfig().apiKey }
                     ?: return@launch
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newPlainText("API key", key)
+                val clip = ClipData.newPlainText(getString(R.string.auth_clipboard_label), key)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     clip.description.extras = PersistableBundle().also {
                         it.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
                     }
                 }
                 clipboard.setPrimaryClip(clip)
-                Toast.makeText(this@AuthSettingsActivity, "API key copied to clipboard", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_copied, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -119,7 +114,7 @@ class AuthSettingsActivity : AppCompatActivity() {
                 if (newKey == null) {
                     if (!isScreenGone) {
                         scheduleRefreshUI()
-                        Toast.makeText(this@AuthSettingsActivity, "Failed to save API key", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_save_failed, Toast.LENGTH_LONG).show()
                     }
                     return@launchAuthAction
                 }
@@ -132,8 +127,8 @@ class AuthSettingsActivity : AppCompatActivity() {
                 isUpdatingSwitch = true
                 switchAuthEnabled.isChecked = true
                 isUpdatingSwitch = false
-                tvStatus.text = "Authentication enabled (restart app to apply)"
-                Toast.makeText(this@AuthSettingsActivity, "New API key generated. Restart app to apply.", Toast.LENGTH_LONG).show()
+                tvStatus.setText(R.string.auth_status_enabled_restart)
+                Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_regenerated, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -157,14 +152,14 @@ class AuthSettingsActivity : AppCompatActivity() {
                         if (newKey == null) {
                             if (!isScreenGone) {
                                 scheduleRefreshUI()
-                                Toast.makeText(this@AuthSettingsActivity, "Failed to save API key", Toast.LENGTH_LONG).show()
+                                Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_save_failed, Toast.LENGTH_LONG).show()
                             }
                             return@launchAuthAction
                         }
                         if (isScreenGone) return@launchAuthAction
                         tvApiKey.text = newKey
                         // Only show the toast when a write actually happened
-                        Toast.makeText(this@AuthSettingsActivity, "Setting saved. Restart app to apply.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_saved, Toast.LENGTH_SHORT).show()
                     } else {
                         withContext(Dispatchers.IO) {
                             synchronized(AUTH_CONFIG_LOCK) {
@@ -174,7 +169,7 @@ class AuthSettingsActivity : AppCompatActivity() {
                     }
                     if (isScreenGone) return@launchAuthAction
                     btnCopy.visibility = View.VISIBLE
-                    tvStatus.text = "Authentication enabled (restart app to apply)"
+                    tvStatus.setText(R.string.auth_status_enabled_restart)
                 } else {
                     // Key clear and preference write are in one IO block so a lifecycle
                     // cancel between clearApiKey() and the preference write cannot leave
@@ -189,15 +184,15 @@ class AuthSettingsActivity : AppCompatActivity() {
                     if (!success) {
                         if (!isScreenGone) {
                             scheduleRefreshUI()
-                            Toast.makeText(this@AuthSettingsActivity, "Failed to save API key setting", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_setting_save_failed, Toast.LENGTH_LONG).show()
                         }
                         return@launchAuthAction
                     }
                     if (isScreenGone) return@launchAuthAction
-                    tvApiKey.text = "(none)"
+                    tvApiKey.setText(R.string.auth_api_key_none)
                     btnCopy.visibility = View.GONE
-                    tvStatus.text = "Authentication disabled (restart app to apply)"
-                    Toast.makeText(this@AuthSettingsActivity, "Setting saved. Restart app to apply.", Toast.LENGTH_SHORT).show()
+                    tvStatus.setText(R.string.auth_status_disabled_restart)
+                    Toast.makeText(this@AuthSettingsActivity, R.string.auth_toast_saved, Toast.LENGTH_SHORT).show()
                 }
                 // Only the newest toggle owns the switch: an older save finishing late
                 // must not flip it back to an intent the user has already replaced.
@@ -242,14 +237,14 @@ class AuthSettingsActivity : AppCompatActivity() {
         switchAuthEnabled.isEnabled = true
         if (auth.isEnabled) {
             tvApiKey.text = auth.apiKey
-            tvStatus.text = "Authentication is enabled"
+            tvStatus.setText(R.string.auth_status_enabled)
             isUpdatingSwitch = true
             switchAuthEnabled.isChecked = true
             isUpdatingSwitch = false
             btnCopy.visibility = View.VISIBLE
         } else {
-            tvApiKey.text = "(none — authentication disabled)"
-            tvStatus.text = "Authentication is disabled"
+            tvApiKey.setText(R.string.auth_api_key_none_disabled)
+            tvStatus.setText(R.string.auth_status_disabled)
             isUpdatingSwitch = true
             switchAuthEnabled.isChecked = false
             isUpdatingSwitch = false

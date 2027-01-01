@@ -372,8 +372,8 @@ class BackgroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Background tracking"
-            val descriptionText = "Keeps ActivityWatch running in the background"
+            val name = getString(R.string.background_channel_name)
+            val descriptionText = getString(R.string.background_channel_description)
             val importance = NotificationManager.IMPORTANCE_LOW
             val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
                 description = descriptionText
@@ -394,8 +394,8 @@ class BackgroundService : Service() {
             }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ActivityWatch")
-            .setContentText("Running in the background")
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.background_notification_text))
             // Adaptive launcher mipmaps are not valid status-bar icons (alpha-only).
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentIntent(pendingIntent)

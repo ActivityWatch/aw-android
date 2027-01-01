@@ -7,18 +7,18 @@
         <item
             android:id="@+id/nav_dashboard"
             android:icon="@drawable/ic_menu_slideshow"
-            android:title="Home" />
+            android:title="@string/nav_home" />
         <item
             android:id="@+id/nav_activity"
             android:icon="?attr/actionModeCopyDrawable"
-            android:title="Activity" />
+            android:title="@string/nav_activity" />
         <item
             android:id="@+id/nav_buckets"
             android:icon="?attr/actionModeCopyDrawable"
-            android:title="Raw Data" />
+            android:title="@string/nav_raw_data" />
     </group>
 
-    <item android:title="Misc">
+    <item android:title="@string/nav_misc">
         <menu>
             <group>
                 <item
@@ -44,7 +44,7 @@
                 <item
                         android:id="@+id/nav_send"
                         android:icon="@drawable/ic_menu_send"
-                        android:title="Report bugs"/>
+                        android:title="@string/nav_report_bugs"/>
             </group>
         </menu>
     </item>
