@@ -74,6 +74,14 @@ class UrlExtractionTest {
     }
 
     @Test
+    fun `takeUrlBarText reads a placeholder without focus as no page`() {
+        for (ignoreFocused in listOf(true, false)) {
+            assertEquals(NO_PAGE, takeUrlBarText("Search or type URL", isFocused = false, ignoreFocused, isPlaceholder = true))
+            assertNull(takeUrlBarText("Search or type URL", isFocused = true, ignoreFocused, isPlaceholder = true))
+        }
+    }
+
+    @Test
     fun `stripProtocol removes http and https prefixes only`() {
         assertEquals("example.com", stripProtocol("http://example.com"))
         assertEquals("example.com", stripProtocol("https://example.com"))
