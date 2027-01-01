@@ -29,8 +29,22 @@ internal class MediaPlaybackSegments<P>(
     private val open = HashMap<P, Segment>()
     private val lastStateKeys = HashMap<P, String>()
 
-    /** Returns true when this observation is a change worth logging. */
-    fun observe(player: P, key: String, data: JSONObject, playing: Boolean, now: Instant): Boolean {
+    /**
+     * Records a playback observation for [player].
+     *
+     * Returns true when this observation is a change worth logging. When [emitInactive] is
+     * false (snapshot read of an already-paused/stopped session on connect, reconnect, or
+     * process restart), an inactive state is remembered for deduplication without emitting a
+     * zero-duration transition event.
+     */
+    fun observe(
+        player: P,
+        key: String,
+        data: JSONObject,
+        playing: Boolean,
+        now: Instant,
+        emitInactive: Boolean = true,
+    ): Boolean {
         val segment = open[player]
         if (playing) {
             if (segment != null && segment.key == key) {
@@ -50,6 +64,7 @@ internal class MediaPlaybackSegments<P>(
         open.remove(player)
         if (lastStateKeys[player] == key) return false
         lastStateKeys[player] = key
+        if (!emitInactive) return false
         // Pauses and stops have no duration; record the transition itself.
         emit(now, 0.0, data)
         return true
@@ -70,10 +85,21 @@ internal class MediaPlaybackSegments<P>(
         lastStateKeys.clear()
     }
 
+    /**
+     * Drops remembered inactive state for players that are no longer in [activePlayers]
+     * and have no open segment.
+     */
+    fun prune(activePlayers: Set<P>) {
+        lastStateKeys.keys.removeAll { it !in activePlayers && it !in open }
+    }
+
+    /**
+     * Flushes and closes all open playing segments (e.g. on listener disconnect), while
+     * retaining [lastStateKeys] so unchanged inactive sessions are not re-emitted on reconnect.
+     */
     fun endAll(now: Instant) {
         open.values.forEach { flush(it, now) }
         open.clear()
-        lastStateKeys.clear()
     }
 
     private fun flush(segment: Segment, end: Instant) {
