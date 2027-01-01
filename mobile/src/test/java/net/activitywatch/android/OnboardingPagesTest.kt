@@ -28,6 +28,17 @@ class OnboardingPagesTest {
         return LayoutInflater.from(context).inflate(layout, null) as ViewGroup
     }
 
+    // Browser logging can't detect private tabs (aw-android#106), so say so before it is
+    // turned on, and name the menu entry that stops it.
+    @Test
+    fun browserDisclosureNamesPrivateTabsAndThePauseEntry() {
+        val context = RuntimeEnvironment.getApplication()
+        val message = context.getString(R.string.accessibility_disclosure_message)
+
+        assertTrue(message, "private and Incognito tabs" in message)
+        assertTrue(message, "\"${context.getString(R.string.pause_live_collection)}\"" in message)
+    }
+
     // MaterialDivider's own default color needs a Material theme. The onboarding theme is an
     // AppCompat one, where Android falls back to magenta.
     @Test
