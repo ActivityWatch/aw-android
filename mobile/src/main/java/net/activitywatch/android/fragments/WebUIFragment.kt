@@ -58,6 +58,10 @@ private const val TAG = "WebUI"
 
 private const val ARG_URL = "url"
 
+// Kept for the whole process: the fragment that saw the denial may be replaced before the
+// permission is back, and the server is only started again when the activity starts over.
+private var networkWasDenied = false
+
 // Reload backoff while the local server is still starting (aw-android#261).
 internal const val INITIAL_RELOAD_DELAY_MS = 250L
 internal const val MAX_RELOAD_DELAY_MS = 5_000L
@@ -541,7 +545,7 @@ class WebUIFragment : Fragment() {
         if (exportQueue.inFlight == null) {
             launchNextExportPicker()
         }
-        if (networkDeniedNotice?.visibility == View.VISIBLE) checkNetworkDenied()
+        if (networkWasDenied) checkNetworkDenied()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -605,6 +609,7 @@ class WebUIFragment : Fragment() {
                 if (!reloadPolicy.onPageFinished()) return
                 reloadHandler.removeCallbacks(reloadRunnable)
                 networkDeniedNotice?.visibility = View.GONE
+                networkWasDenied = false
                 finishedNavigation = navigationId
                 view?.evaluateJavascript(ANDROID_EXPORT_HOOK_JS, null)
                 // Tag the document so a settle report from an older one is ignored.
@@ -687,8 +692,9 @@ class WebUIFragment : Fragment() {
             view.context,
             if (isSystemNightMode(resources.configuration)) R.color.chrome_on_dark else R.color.chrome_on_light,
         )
-        view.findViewById<TextView>(R.id.networkDeniedTitle).setTextColor(textColor)
-        view.findViewById<TextView>(R.id.networkDeniedText).setTextColor(textColor)
+        for (id in listOf(R.id.networkDeniedTitle, R.id.networkDeniedText, R.id.btnNetworkDeniedSettings)) {
+            view.findViewById<TextView>(id).setTextColor(textColor)
+        }
         view.findViewById<View>(R.id.btnNetworkDeniedSettings).setOnClickListener {
             it.context.startActivityOrToast(
                 it.context.appDetailsSettingsIntent(),
@@ -696,7 +702,10 @@ class WebUIFragment : Fragment() {
                 settingsHomeIntent(),
             )
         }
-        networkDeniedNotice = view.findViewById(R.id.networkDeniedNotice)
+        networkDeniedNotice = view.findViewById<View>(R.id.networkDeniedNotice).apply {
+            // The screen behind stays light after the native Home screen, even at night.
+            setBackgroundColor(ContextCompat.getColor(context, initialWebViewBackgroundRes(resources.configuration)))
+        }
     }
 
     /**
@@ -712,9 +721,10 @@ class WebUIFragment : Fragment() {
             postToUi {
                 val notice = networkDeniedNotice ?: return@postToUi
                 if (denied) {
+                    networkWasDenied = true
                     notice.visibility = View.VISIBLE
-                } else if (notice.visibility == View.VISIBLE && isResumed) {
-                    notice.visibility = View.GONE
+                } else if (networkWasDenied && isResumed) {
+                    networkWasDenied = false
                     activity?.recreate()
                 }
             }
