@@ -273,6 +273,8 @@ class MediaWatcher : NotificationListenerService() {
                 Log.d(TAG, "Unregistered callback for ${controller.packageName}")
             }
         }
+        // Drop remembered state for sessions that disappeared while disconnected.
+        segments.prune(currentTokens)
 
         // Register callbacks for new sessions
         for (controller in controllers) {
@@ -352,7 +354,9 @@ class MediaWatcher : NotificationListenerService() {
             return
         }
         if (!onlyPlaying || state.state == PlaybackState.STATE_PLAYING) {
-            handlePlaybackChange(controller, state, metadata, generation)
+            // Snapshot reads start open playback or seed deduplication for already-inactive
+            // sessions without fabricating a pause/stop transition event.
+            handlePlaybackChange(controller, state, metadata, generation, emitInactive = false)
         }
     }
 
@@ -371,7 +375,8 @@ class MediaWatcher : NotificationListenerService() {
         controller: MediaController,
         state: PlaybackState,
         metadata: MediaMetadata,
-        generation: Long
+        generation: Long,
+        emitInactive: Boolean = true
     ) {
         if (!connected || !isCurrentObservation(generation)) return
         val packageName = controller.packageName ?: return
@@ -426,7 +431,9 @@ class MediaWatcher : NotificationListenerService() {
         val eventKey = "$packageName|$title|$artist|$album|$playbackState"
         // Don't admit metadata read before a pause into a fresh post-resume segment.
         if (!isCurrentObservation(generation)) return
-        val changed = segments.observe(token, eventKey, data, playbackState == "playing", Instant.now())
+        val changed = segments.observe(
+            token, eventKey, data, playbackState == "playing", Instant.now(), emitInactive = emitInactive
+        )
         // Titles and artists are private listening history: log them only when enabled with
         //   adb shell setprop log.tag.MediaWatcher DEBUG
         if (changed && Log.isLoggable(TAG, Log.DEBUG)) {

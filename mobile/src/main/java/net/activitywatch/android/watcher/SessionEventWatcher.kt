@@ -142,8 +142,9 @@ class SessionEventWatcher(val context: Context) {
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
+        val storedActivity = lastStoredData?.let { it.optString("package") to it.optString("classname") }
         val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart
+            startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity
         )
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps

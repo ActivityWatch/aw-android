@@ -6,11 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Point
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -18,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import net.activitywatch.android.RustInterface
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
@@ -83,6 +88,10 @@ class WebWatcher : AccessibilityService() {
     private var lastWindowId: Int? = null
     // Overlay window (keyboard, popup) already found not to take focus from the browser.
     private var toleratedOverlayWindowId: Int? = null
+    // Window the open visit's URL was read from, and its last known bounds.
+    private var pageWindowId: Int? = null
+    private var pageBrowser: String? = null
+    private val pageBounds = Rect()
     private val sessionTracker = BrowserSessionTracker()
     private val collectionPrefs by lazy { AWPreferences(this) }
     private val pauseListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -292,10 +301,16 @@ class WebWatcher : AccessibilityService() {
             // TYPE_WINDOWS_CHANGED always carries UNDEFINED_WINDOW_ID (-1), not a window id.
             // Recording -1 in lastWindowId would make a subsequent lockscreen windows-changed
             // event appear unchanged (com.android.systemui's own events are ignored).
-            if (sessionTracker.currentBrowser != null && !browserIsActiveWindow()) {
-                Log.i(TAG, "Active window left tracked browser on windows change; ending session")
-                lastWindowId = null
-                handleUrl(null, newBrowser = null)
+            if (sessionTracker.currentBrowser != null) {
+                if (!browserIsActiveWindow()) {
+                    Log.i(TAG, "Active window left tracked browser on windows change; ending session")
+                    lastWindowId = null
+                    handleUrl(null, newBrowser = null)
+                } else if (pageWindowCovered()) {
+                    // The covering window's own event can arrive before the window list is updated.
+                    Log.i(TAG, "Another browser screen covers the page on windows change; ending session")
+                    handleUrl(null, newBrowser = null)
+                }
             }
             return
         }
@@ -340,12 +355,13 @@ class WebWatcher : AccessibilityService() {
             if (newUrl == null) {
                 maybeDumpTree(browser)
                 if (windowChanged) {
-                    if (sessionTracker.currentBrowser == browser) {
+                    if (sessionTracker.currentBrowser == browser && !pageWindowCovered()) {
                         // Chrome-owned dialogs/popups (permission, save-password,
                         // notification prompt) fire a window change with no url_bar.
                         // Ending the visit here cuts an active page after ~0.4s
                         // (aw-android#495). Keep it; leaving the browser still ends
-                        // the visit in onAccessibilityEvent.
+                        // the visit in onAccessibilityEvent, and a full screen such as
+                        // Settings or Downloads ends it here (aw-android#498).
                         Log.i(TAG, "Browser-owned window change with no URL bar; keeping current visit")
                     } else {
                         handleUrl(null, newBrowser = null)
@@ -353,6 +369,7 @@ class WebWatcher : AccessibilityService() {
                 }
             } else {
                 handleUrl(newUrl, newBrowser = browser)
+                rememberPageWindow(event.windowId, browser)
             }
 
             // Gecko's page WebView and toolbar are siblings; a toolbar event cannot
@@ -427,6 +444,65 @@ class WebWatcher : AccessibilityService() {
         } finally {
             root.recycle()
         }
+    }
+
+    private fun rememberPageWindow(windowId: Int, browser: String) {
+        // Split-screen browsers can both remain listed. A popup from the new browser
+        // must not preserve the previous browser's page window or its bounds.
+        if (pageBrowser != browser) {
+            pageWindowId = null
+            pageBounds.setEmpty()
+            pageBrowser = browser
+        }
+        if (windowId == pageWindowId) return
+        // Extractors that read the URL from the active root can run on an event from a popup or
+        // panel of the same package while the page stays active, or before the window list has
+        // caught up. Only a listed, active window is known to be the page. The probe retry's
+        // synthetic event has no window (-1) at all.
+        val window = windows.find { it.id == windowId }
+        if (windowId == -1 || window == null || !window.isActive) {
+            // Keep the remembered page only for a window that is listed but not the page (a
+            // popup) while the remembered page is still listed and active. Otherwise it belongs to an
+            // earlier visit, and comparing the new visit against it would end that visit.
+            // Losing detection until the next URL event is the cheaper mistake.
+            if (windowId == -1 || window == null || windows.none { it.id == pageWindowId && it.isActive }) {
+                pageWindowId = null
+                pageBounds.setEmpty()
+            }
+            return
+        }
+        pageWindowId = windowId
+        pageBounds.setEmpty()
+        window.getBoundsInScreen(pageBounds)
+    }
+
+    // Whether another app window has taken the page's place on screen, such as the
+    // browser's own Settings or Downloads. A menu or dialog covers only part of the page.
+    // The page's absence from `windows` says nothing: Android also leaves it out while a
+    // modal menu or dialog is open.
+    private fun pageWindowCovered(): Boolean {
+        val page = pageWindowId ?: return false
+        val current = windows
+        current.find { it.id == page }?.getBoundsInScreen(pageBounds)
+        val active = current.find { it.isActive } ?: return false
+        if (active.id == page || active.type != AccessibilityWindowInfo.TYPE_APPLICATION) return false
+        val bounds = Rect().also { active.getBoundsInScreen(it) }
+        return fillsDisplay(bounds) || (!pageBounds.isEmpty && bounds.contains(pageBounds))
+    }
+
+    // pageBounds cannot be trusted after a rotation: Chrome's page info stays open and keeps the
+    // page out of `windows`, and bounds read while the display turns can be half-way values. A
+    // window that fills the display covers the page wherever it was. A window leaves out the
+    // camera cutout in landscape, so it fills 95% on a Pixel 6; the menu and page info fill
+    // about half. In split screen only pageBounds can tell.
+    @Suppress("DEPRECATION") // The replacement needs API 30 and a window context.
+    private fun fillsDisplay(bounds: Rect): Boolean {
+        val display = getSystemService(DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        val size = Point().also { display.getRealSize(it) }
+        val visible = Rect(0, 0, size.x, size.y)
+        return visible.intersect(bounds) &&
+            visible.width().toLong() * visible.height() * 10 >= size.x.toLong() * size.y * 9
     }
 
     private fun shouldIgnoreEvent(event: AccessibilityEvent) =

@@ -249,6 +249,14 @@ jobs:
             mv "${CHANGELOG}.tmp" "$CHANGELOG"
           }
 
+          # A text written for the people who read the store page wins over one
+          # generated from commit titles. It is named after the version, because
+          # the versionCode is only known here. An empty file counts as no file.
+          WRITTEN="fastlane/whats-new/${{ inputs.version }}.txt"
+          if [ -s "$WRITTEN" ]; then
+            cp "$WRITTEN" "$CHANGELOG"
+          fi
+
           if [ -f "$CHANGELOG" ]; then
             echo "Using existing changelog: $CHANGELOG"
             if [ "$(wc -c < "$CHANGELOG")" -gt "$MAX_BYTES" ]; then
