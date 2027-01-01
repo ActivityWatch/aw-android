@@ -377,6 +377,9 @@ internal fun parseForegroundSessions(
     // Apps that another app covered without a PAUSE, latest last, with the activity that was
     // in front. Only that one: a replay knows no other, and has to give the same sessions.
     val behind = LinkedHashMap<String, String>()
+    // The open app's activity that resumed last. Once it has paused, an entry left in
+    // [resumedActivities] is one whose PAUSE got lost, not an activity still on screen.
+    var frontClassName = ""
 
     fun closeSession(sessionEnd: Long) {
         val pkg = openPackage ?: return
@@ -406,6 +409,7 @@ internal fun parseForegroundSessions(
         behind.remove(pkg)
         openPackage = pkg
         openClassName = className
+        frontClassName = className
         openStart = start
         resumedActivities.add(className)
     }
@@ -438,16 +442,18 @@ internal fun parseForegroundSessions(
                 // open (earliest start) rather than restarting it.
                 if (openPackage == event.packageName) {
                     resumedActivities.add(event.className)
+                    frontClassName = event.className
                     continue
                 }
                 // A different app came to the foreground: end the previous session here.
                 openPackage?.let { covered ->
-                    resumedActivities.lastOrNull()?.let { behind[covered] = it }
+                    if (frontClassName in resumedActivities) behind[covered] = frontClassName
                 }
                 closeSession(event.timeStamp)
                 behind.remove(event.packageName)
                 openPackage = event.packageName
                 openClassName = event.className
+                frontClassName = event.className
                 openStart = event.timeStamp
                 resumedActivities.add(event.className)
             }
@@ -509,6 +515,12 @@ private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
     val owedStops = mutableMapOf<Pair<String, String>, Int>()
     val owedUntil = mutableMapOf<Pair<String, String>, Long>()
 
+    fun leaveFront(className: String) {
+        resumed.remove(className)
+        // The app behind it, if any, is in front again.
+        if (resumed.isEmpty()) frontPackage = ""
+    }
+
     return events.filter { event ->
         val activity = event.packageName to event.className
         val stopOwed = event.timeStamp <= (owedUntil[activity] ?: Long.MIN_VALUE)
@@ -532,7 +544,7 @@ private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
             }
             UsageEvents.Event.ACTIVITY_PAUSED -> {
                 pausedAt[activity] = event.timeStamp
-                if (event.packageName == frontPackage) resumed.remove(event.className)
+                if (event.packageName == frontPackage) leaveFront(event.className)
                 true
             }
             UsageEvents.Event.ACTIVITY_STOPPED -> {
@@ -542,11 +554,11 @@ private fun withoutStaleStops(events: List<UsageEvent>): List<UsageEvent> {
                     owedStops[activity] = owed - 1
                 } else {
                     pausedAt.remove(activity)
-                    if (event.packageName == frontPackage) resumed.remove(event.className)
+                    if (event.packageName == frontPackage) leaveFront(event.className)
                 }
                 // With another app in front it cannot end a live session, and it may be the only
                 // sign that the app won't continue.
-                !stale || event.packageName != frontPackage
+                !stale || (frontPackage.isNotEmpty() && event.packageName != frontPackage)
             }
             UsageEvents.Event.SCREEN_NON_INTERACTIVE,
             UsageEvents.Event.DEVICE_SHUTDOWN,

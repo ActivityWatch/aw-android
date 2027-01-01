@@ -224,6 +224,56 @@ class ForegroundSessionsTest {
         assertEquals(continued, replay(events, 103_000L, "mail", "Message"))
     }
 
+    @Test
+    fun twoGlancesAtRecentsKeepTheAppCounting() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 23_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 40_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 43_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "browser", "Tabs"),
+        )
+        assertEquals(Triple("browser", 43_000L, hour), sessions.last())
+    }
+
+    @Test
+    fun activityWhosePauseGotLostDoesNotContinueTheApp() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "chat", "Conversation"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 600_000L, "chat", "Conversation"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 600_500L, "launcher", "Home"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 660_000L, "launcher", "Home"),
+            ),
+            openSessionEnd = hour,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 600_500L), Triple("launcher", 600_500L, 660_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStopOfAnOlderInstanceDoesNotEndAContinuedApp() {
+        // In a work profile, an app can close with a STOPPED only.
+        for (close in listOf(UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED)) {
+            val events = listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 12_000L, "launcher", "Home"),
+                event(close, 14_000L, "launcher", "Home"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 15_500L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "browser", "Tabs"),
+            )
+            val continued = Triple("browser", 14_000L, hour)
+            assertEquals(continued, parse(*events.toTypedArray()).last())
+            assertEquals(listOf(continued), replay(events, 14_000L, "browser", "Tabs"))
+        }
+    }
+
     /** What the watcher does on its next run: read again from the stored session's start. */
     private fun replay(events: List<UsageEvent>, start: Long, pkg: String, cls: String, now: Long? = null) =
         parseForegroundSessions(
