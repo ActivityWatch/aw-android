@@ -16,18 +16,25 @@ internal class TitleLookupGate(
     private var lastLookup: Long? = null
 
     /**
+     * Remaining wait in milliseconds without recording a lookup, so callers can skip
+     * fetching accessibility roots over Binder while throttled.
+     */
+    fun remainingDelay(hasTitle: Boolean): Long {
+        val interval = if (hasTitle) TITLE_RECHECK_MS else TITLE_LOOKUP_MS
+        val last = lastLookup ?: return 0L
+        return (interval - (now() - last)).coerceAtLeast(0L)
+    }
+
+    /**
      * Milliseconds to wait before the next lookup: 0 means look up now (and the lookup is
      * recorded). Firefox follows the same throttling as other browsers now that its
      * page title can be read from the active window root.
      */
     @Suppress("UNUSED_PARAMETER") // Keep the scheduling call sites' browser identity explicit.
     fun delayBeforeLookup(browser: String, hasTitle: Boolean): Long? {
-        val current = now()
-        val interval = if (hasTitle) TITLE_RECHECK_MS else TITLE_LOOKUP_MS
-        val wait = lastLookup?.let { interval - (current - it) } ?: 0L
-        if (wait > 0) return wait
-        lastLookup = current
-        return 0L
+        val wait = remainingDelay(hasTitle)
+        if (wait == 0L) lastLookup = now()
+        return wait
     }
 }
 
