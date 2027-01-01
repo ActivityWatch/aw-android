@@ -24,6 +24,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
+import org.threeten.bp.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -48,6 +50,7 @@ class MediaWatcherLifecycleTest {
         FakeRustInterface.onConstruct = null
         FakeRustInterface.createdBuckets.clear()
         FakeRustInterface.recordedEvents.clear()
+        FakeRustInterface.writes.clear()
     }
 
     @Test
@@ -101,6 +104,30 @@ class MediaWatcherLifecycleTest {
 
         assertNotNull("reconnect must initialize RustInterface", field("ri").get(service))
         service.onDestroy()
+    }
+
+    @Test
+    fun `what is playing is written before the process is ended on purpose`() {
+        val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
+        try {
+            val handler = field("handler").get(service) as Handler
+            @Suppress("UNCHECKED_CAST")
+            val segments = field("segments").get(service) as MediaPlaybackSegments<Any>
+            handler.post {
+                method("canCollect").invoke(service)
+                segments.observe("player", "song", JSONObject(), true, Instant.now().minusSeconds(60))
+            }
+            shadowOf(handler.looper).idle()
+            FakeRustInterface.writes.clear()
+
+            MediaWatcher.saveOpenPlayback()
+
+            assertEquals(listOf("aw-watcher-android-media"), FakeRustInterface.writes.toList())
+        } finally {
+            service.onDestroy()
+        }
+        // Without a running watcher there is nothing to wait for.
+        MediaWatcher.saveOpenPlayback()
     }
 
     @Test
@@ -298,6 +325,8 @@ class MediaWatcherLifecycleTest {
             @Volatile var onConstruct: (() -> Unit)? = null
             val createdBuckets: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
             val recordedEvents: MutableList<JSONObject> = java.util.Collections.synchronizedList(mutableListOf())
+            // The bucket of every event written.
+            val writes = CopyOnWriteArrayList<String>()
         }
 
         @Implementation
@@ -324,6 +353,7 @@ class MediaWatcherLifecycleTest {
         @Implementation
         fun heartbeat(bucketId: String, event: String, pulsetime: Double): String {
             recordedEvents.add(JSONObject(event))
+            writes.add(bucketId)
             return "ok"
         }
     }

@@ -170,6 +170,17 @@ class RustInterface(context: Context? = null) {
         // without requiring callers to be inside a synchronized block.
         @Volatile var serverStarted = false
 
+        // The api_key in config.toml when the server was started, null for none. The server
+        // reads the file once, at start, and enforces that key until the process ends.
+        @Volatile internal var serverApiKey: String? = null
+
+        /**
+         * Whether the running server still enforces something other than [savedKey], the key
+         * now in config.toml. Until the app restarts, whoever sends the saved key gets a 401.
+         */
+        internal fun isRestartNeededFor(savedKey: String?): Boolean =
+            serverStarted && savedKey.orEmpty() != serverApiKey.orEmpty()
+
         // One for the whole process, like the datastore it reports on, so that a run of
         // failures outlives the RustInterface instances that write during it.
         private val writeFailures = WriteFailureLog()
@@ -192,6 +203,17 @@ class RustInterface(context: Context? = null) {
     external fun setSetting(key: String, value: String): String
     external fun migrateHostname(hostname: String): String
     external fun migrateWatcherAndroidBucketNames(): String
+
+    /**
+     * Commits the events the datastore has accepted but not yet written.
+     *
+     * It keeps them in an open transaction for up to 15 seconds, and they are lost if the
+     * process is killed. Writing a setting commits that transaction before it returns.
+     */
+    internal fun commitEvents() {
+        val response = setSetting("androidLastRestart", JSONObject.quote(Instant.now().toString()))
+        writeErrorOf(response)?.let { Log.w(TAG, "Could not commit events: $it") }
+    }
 
     fun sayHello(to: String): String {
         return greeting(to)
@@ -228,6 +250,9 @@ class RustInterface(context: Context? = null) {
                     return
                 }
             }
+            // Read before the server does: if the key changes in between, the settings screen
+            // offers a restart that isn't needed, rather than hiding one that is.
+            serverApiKey = appContext?.let { ConfigManager(it).readAuthConfig().apiKey }
             serverStarted = true
         }
 

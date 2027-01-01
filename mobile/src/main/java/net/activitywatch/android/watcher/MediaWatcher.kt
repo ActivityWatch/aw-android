@@ -14,6 +14,8 @@ import android.util.Log
 import net.activitywatch.android.RustInterface
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.threeten.bp.Instant
 
 /**
@@ -33,6 +35,29 @@ class MediaWatcher : NotificationListenerService() {
         private const val BUCKET_TYPE = "media.playback"
         // How often to poll active media sessions (also bounds how late a segment is written)
         private const val POLL_INTERVAL_MS = 15000L
+        private const val SAVE_TIMEOUT_SECONDS = 3L
+
+        @Volatile private var running: MediaWatcher? = null
+
+        /**
+         * Writes what is playing now up to this moment, as [onDestroy] does. For use right
+         * before the process is ended on purpose: a segment is otherwise written only every
+         * few minutes. Waits for the write, so not for the main thread.
+         */
+        fun saveOpenPlayback() {
+            val watcher = running ?: return
+            val saved = CountDownLatch(1)
+            val posted = watcher.handler?.post {
+                try {
+                    if (watcher.canCollect()) watcher.segments.endAll(Instant.now())
+                } finally {
+                    saved.countDown()
+                }
+            }
+            if (posted == true && !saved.await(SAVE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Timed out saving what is playing")
+            }
+        }
 
         fun isNotificationAccessGranted(context: android.content.Context): Boolean {
             val flattenedComponent = ComponentName(context, MediaWatcher::class.java).flattenToString()
@@ -109,6 +134,7 @@ class MediaWatcher : NotificationListenerService() {
         super.onCreate()
         Log.i(TAG, "MediaWatcher created")
         handler = android.os.Handler(handlerThread.looper)
+        running = this
         collectionPrefs.registerListener(pauseListener)
 
         // RustInterface construction and createBucketHelper() can block for seconds, especially at
@@ -174,6 +200,7 @@ class MediaWatcher : NotificationListenerService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "MediaWatcher destroyed")
+        if (running === this) running = null
         collectionPrefs.unregisterListener(pauseListener)
         disconnect()
         // quitSafely still runs the teardown disconnect() just posted.
