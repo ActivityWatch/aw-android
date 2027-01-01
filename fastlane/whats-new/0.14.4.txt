@@ -1,6 +1,6 @@
-- Websites: Activity has a new Browser page with the sites you visited (needs the accessibility permission). More browsers are recorded, for example Brave and Firefox Beta.
-- If you stay in one app for four hours or more, all of that time is counted from now on.
+- Websites: Activity has a new Browser page with the sites you visited (needs the accessibility permission). More browsers are recorded, for example Brave.
+- Time no longer goes missing when you look at your recent apps (Android 14 and 15) or stay in one app for four hours or more.
 - Exports are no longer empty on Android 12 and older.
-- The dashboard is available in 12 more languages.
+- The dashboard has 12 more languages.
 - Time alerts work for subcategories, too.
 - You can pause the recording of websites and media in the menu.
