@@ -23,6 +23,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
@@ -40,6 +41,10 @@ import net.activitywatch.android.R
 import net.activitywatch.android.baseURL
 import net.activitywatch.android.ensureDashboardApiKey
 import net.activitywatch.android.initialWebViewBackgroundRes
+import net.activitywatch.android.isNetworkDenied
+import net.activitywatch.android.isSystemNightMode
+import net.activitywatch.android.utils.appDetailsSettingsIntent
+import net.activitywatch.android.utils.settingsHomeIntent
 import net.activitywatch.android.utils.startActivityOrToast
 import org.json.JSONObject
 import java.io.File
@@ -479,6 +484,7 @@ class WebUIFragment : Fragment() {
     // TODO: Rename and change types of parameters
     private var listener: OnFragmentInteractionListener? = null
     private var webView: WebView? = null
+    private var networkDeniedNotice: View? = null
     private val reloadHandler = Handler(Looper.getMainLooper())
     private val reloadPolicy = DashboardReloadPolicy()
     private val reloadRunnable = Runnable {
@@ -535,6 +541,7 @@ class WebUIFragment : Fragment() {
         if (exportQueue.inFlight == null) {
             launchNextExportPicker()
         }
+        if (networkDeniedNotice?.visibility == View.VISIBLE) checkNetworkDenied()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -561,6 +568,7 @@ class WebUIFragment : Fragment() {
         // The dashboard paints its light base styles before it has loaded settings
         // and applied dark.css. Keep it hidden until revealWhenReady().
         myWebView.visibility = View.INVISIBLE
+        setUpNetworkDeniedNotice(view)
 
         class MyWebViewClient : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -588,6 +596,7 @@ class WebUIFragment : Fragment() {
                 view.visibility = View.INVISIBLE
                 Log.e(TAG, "WebView received error: ${error.description}")
                 scheduleReload(delay)
+                checkNetworkDenied()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -595,6 +604,7 @@ class WebUIFragment : Fragment() {
                 // successful load should drop the pending startup retry.
                 if (!reloadPolicy.onPageFinished()) return
                 reloadHandler.removeCallbacks(reloadRunnable)
+                networkDeniedNotice?.visibility = View.GONE
                 finishedNavigation = navigationId
                 view?.evaluateJavascript(ANDROID_EXPORT_HOOK_JS, null)
                 // Tag the document so a settle report from an older one is ignored.
@@ -670,6 +680,45 @@ class WebUIFragment : Fragment() {
         }
 
         return view
+    }
+
+    private fun setUpNetworkDeniedNotice(view: View) {
+        val textColor = ContextCompat.getColor(
+            view.context,
+            if (isSystemNightMode(resources.configuration)) R.color.chrome_on_dark else R.color.chrome_on_light,
+        )
+        view.findViewById<TextView>(R.id.networkDeniedTitle).setTextColor(textColor)
+        view.findViewById<TextView>(R.id.networkDeniedText).setTextColor(textColor)
+        view.findViewById<View>(R.id.btnNetworkDeniedSettings).setOnClickListener {
+            it.context.startActivityOrToast(
+                it.context.appDetailsSettingsIntent(),
+                R.string.settings_screen_unavailable,
+                settingsHomeIntent(),
+            )
+        }
+        networkDeniedNotice = view.findViewById(R.id.networkDeniedNotice)
+    }
+
+    /**
+     * Says why there is no dashboard when the app may not open a socket: GrapheneOS's
+     * Network permission covers localhost, too. The app would stay blank otherwise.
+     *
+     * Once it is allowed, the activity starts over. That starts the server, and it makes a
+     * new WebView: an existing one may keep the permission it was created with.
+     */
+    private fun checkNetworkDenied() {
+        thread(name = "network-check") {
+            val denied = isNetworkDenied()
+            postToUi {
+                val notice = networkDeniedNotice ?: return@postToUi
+                if (denied) {
+                    notice.visibility = View.VISIBLE
+                } else if (notice.visibility == View.VISIBLE && isResumed) {
+                    notice.visibility = View.GONE
+                    activity?.recreate()
+                }
+            }
+        }
     }
 
     private fun onThemeSettled(navigation: Long) {
@@ -826,6 +875,7 @@ class WebUIFragment : Fragment() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         webView = null
+        networkDeniedNotice = null
         nativeBridgeReply = null
         webMenuState.onPageStarted()
         super.onDestroyView()

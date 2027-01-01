@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.system.Os
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.util.concurrent.Executors
 import net.activitywatch.android.models.Event
 import org.json.JSONArray
@@ -63,6 +64,10 @@ internal fun probeServerPort(
         onDenied(e)
         PortProbe.SOCKET_DENIED
     }
+
+/** Whether the app may not open any socket, not even on localhost. */
+@VisibleForTesting
+internal var isNetworkDenied: () -> Boolean = { probeServerPort(0) == PortProbe.SOCKET_DENIED }
 
 /**
  * The error in the response to a datastore write, or null if the write succeeded.
