@@ -17,7 +17,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Permissions"
+        android:text="@string/permissions_title"
         android:textSize="24sp"
         android:layout_gravity="center"
         android:layout_marginBottom="10dp"
@@ -27,7 +27,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="ActivityWatch requires the following permissions to work."
+        android:text="@string/permissions_intro"
         />
 
     <LinearLayout
@@ -43,7 +43,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Usage Access"
+        android:text="@string/permission_usage_title"
         android:textSize="16sp"/>
     <LinearLayout
         android:layout_width="match_parent"
@@ -68,7 +68,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="We need these permissions to track your app usage."
+                android:text="@string/permission_usage_desc"
                 android:paddingTop="8dp"/>
         </LinearLayout>
 
@@ -76,7 +76,7 @@
             android:id="@+id/btnGrantUsagePermission"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Grant" />
+            android:text="@string/permission_grant" />
     </LinearLayout>
 
     <com.google.android.material.divider.MaterialDivider
@@ -89,7 +89,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Accessibility"
+        android:text="@string/permission_accessibility_title"
         android:textSize="16sp"/>
     <LinearLayout
         android:layout_width="match_parent"
@@ -113,7 +113,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="(optional) Allow tracking the page title and URL in supported browsers."
+                android:text="@string/permission_accessibility_desc"
                 android:paddingTop="8dp"/>
         </LinearLayout>
 
@@ -121,7 +121,7 @@
             android:id="@+id/btnGrantAccessibilityPermission"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Grant" />
+            android:text="@string/permission_grant" />
     </LinearLayout>
 
     <com.google.android.material.divider.MaterialDivider
@@ -134,7 +134,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Exact Alarms"
+        android:text="@string/permission_exact_alarms_title"
         android:textSize="16sp"/>
     <LinearLayout
         android:layout_width="match_parent"
@@ -160,7 +160,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="(optional) Allow frequent background updates for home screen widgets."
+                android:text="@string/permission_exact_alarms_desc"
                 android:paddingTop="8dp"/>
         </LinearLayout>
 
@@ -168,7 +168,7 @@
             android:id="@+id/btnGrantExactAlarmPermission"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Grant" />
+            android:text="@string/permission_grant" />
     </LinearLayout>
 
     <com.google.android.material.divider.MaterialDivider
@@ -181,7 +181,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Notification Access"
+        android:text="@string/permission_notification_title"
         android:textSize="16sp"/>
     <LinearLayout
         android:layout_width="match_parent"
@@ -207,7 +207,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="(optional) Allow tracking media playback (music, podcasts, videos)."
+                android:text="@string/permission_notification_desc"
                 android:paddingTop="8dp"/>
         </LinearLayout>
 
@@ -215,7 +215,7 @@
             android:id="@+id/btnGrantNotificationPermission"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Grant" />
+            android:text="@string/permission_grant" />
     </LinearLayout>
     </LinearLayout>
 </LinearLayout>
