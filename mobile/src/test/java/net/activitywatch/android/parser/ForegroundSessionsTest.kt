@@ -68,14 +68,243 @@ class ForegroundSessionsTest {
         val sessions = parse(
             event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat"),
             event(UsageEvents.Event.ACTIVITY_RESUMED, 60_000L, "mail"),
-            event(UsageEvents.Event.ACTIVITY_PAUSED, 90_000L, "mail"),
             // chat's PAUSE arrives late; it must not end or extend anything.
-            event(UsageEvents.Event.ACTIVITY_PAUSED, 95_000L, "chat"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 65_000L, "chat"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 90_000L, "mail"),
         )
         assertEquals(
             listOf(Triple("chat", 0L, 60_000L), Triple("mail", 60_000L, 90_000L)),
             sessions,
         )
+    }
+
+    // Recents opened over the browser and left again for the same app, as Android 14 records
+    // it: no PAUSE when Recents opens, no RESUME on the way back (activitywatch#1136).
+    private val glanceAtRecents = listOf(
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+        event(UsageEvents.Event.ACTIVITY_PAUSED, 23_000L, "launcher", "Home"),
+        event(UsageEvents.Event.ACTIVITY_STOPPED, 23_100L, "launcher", "Home"),
+    )
+    private val leaveBrowser = listOf(
+        event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "browser", "Tabs"),
+        event(UsageEvents.Event.ACTIVITY_RESUMED, hour + 100L, "launcher", "Home"),
+        event(UsageEvents.Event.ACTIVITY_STOPPED, hour + 900L, "browser", "Tabs"),
+        event(UsageEvents.Event.ACTIVITY_PAUSED, hour + 5_000L, "launcher", "Home"),
+    )
+
+    @Test
+    fun appContinuesAfterAGlanceAtRecents() {
+        assertEquals(
+            listOf(
+                Triple("browser", 0L, 20_000L),
+                Triple("launcher", 20_000L, 23_000L),
+                Triple("browser", 23_000L, hour),
+                Triple("launcher", hour + 100L, hour + 5_000L),
+            ),
+            parse(*(glanceAtRecents + leaveBrowser).toTypedArray()),
+        )
+    }
+
+    @Test
+    fun appLeftFromRecentsDoesNotContinue() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 22_000L, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 30_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 40_000L, "mail", "Inbox"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 50_000L, "mail", "Inbox"),
+        )
+        assertEquals(
+            listOf(
+                Triple("browser", 0L, 20_000L),
+                Triple("launcher", 20_000L, 30_000L),
+                Triple("mail", 40_000L, 50_000L),
+            ),
+            sessions,
+        )
+    }
+
+    /** Recents over the browser, then [interruption], and hours later ten seconds of mail. */
+    private fun recentsInterruptedBy(vararg interruption: UsageEvent) = parse(
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+        *interruption,
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 9 * hour, "mail", "Inbox"),
+        event(UsageEvents.Event.ACTIVITY_PAUSED, 9 * hour + 10_000L, "mail", "Inbox"),
+        // Would end the browser's session, had it continued when mail closed.
+        event(UsageEvents.Event.ACTIVITY_RESUMED, 9 * hour + 20_000L, "launcher", "Home"),
+    )
+
+    @Test
+    fun screenOffInRecentsForgetsTheAppBehind() {
+        assertEquals(
+            listOf(
+                Triple("browser", 0L, 20_000L),
+                Triple("launcher", 20_000L, 25_000L),
+                Triple("mail", 9 * hour, 9 * hour + 10_000L),
+            ),
+            recentsInterruptedBy(
+                event(UsageEvents.Event.SCREEN_NON_INTERACTIVE, 25_000L),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 25_100L, "launcher", "Home"),
+            ),
+        )
+    }
+
+    @Test
+    fun deviceStartupForgetsTheAppBehind() {
+        assertEquals(
+            listOf(Triple("browser", 0L, 20_000L), Triple("mail", 9 * hour, 9 * hour + 10_000L)),
+            recentsInterruptedBy(event(UsageEvents.Event.DEVICE_STARTUP, 8 * hour)),
+        )
+    }
+
+    @Test
+    fun appResumedAgainFromBehindEndsWithItsPause() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 23_000L, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 23_100L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 60_000L, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 70_000L, "mail", "Inbox"),
+        )
+        assertEquals(
+            listOf(
+                Triple("browser", 0L, 20_000L),
+                Triple("launcher", 20_000L, 23_000L),
+                Triple("browser", 23_000L, 60_000L),
+            ),
+            sessions,
+        )
+    }
+
+    @Test
+    fun stoppedShortlyAfterAResumeKeepsACoveredAppFromContinuing() {
+        // A permission dialog, then the app is left within seconds and only gets a STOPPED.
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "work", "Main"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 5_000L, "work", "Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 5_100L, "dialog", "Grant"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 8_000L, "dialog", "Grant"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 8_100L, "work", "Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 12_000L, "chat", "Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 12_600L, "work", "Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 600_000L, "chat", "Main"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 2 * hour, "mail", "Inbox"),
+        )
+        assertEquals(
+            listOf(
+                Triple("work", 0L, 5_000L),
+                Triple("dialog", 5_100L, 8_000L),
+                Triple("work", 8_100L, 12_000L),
+                Triple("chat", 12_000L, 600_000L),
+            ),
+            sessions,
+        )
+    }
+
+    @Test
+    fun replayOfAContinuedAppWithTwoActivitiesMatchesAFullParse() {
+        val events = listOf(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "mail", "List"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 1_000L, "mail", "Message"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 100_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 103_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 2_000_000L, "mail", "Message"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 2_000_100L, "mail", "Editor"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 2 * hour, "mail", "Editor"),
+        )
+        val continued = listOf(
+            Triple("mail", 103_000L, 2_000_000L),
+            Triple("mail", 2_000_100L, 2 * hour),
+        )
+        assertEquals(continued, parse(*events.toTypedArray()).filter { it.second >= 103_000L && it.first == "mail" })
+        assertEquals(continued, replay(events, 103_000L, "mail", "Message"))
+    }
+
+    @Test
+    fun twoGlancesAtRecentsKeepTheAppCounting() {
+        val sessions = parse(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 23_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 40_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 43_000L, "launcher", "Home"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "browser", "Tabs"),
+        )
+        assertEquals(Triple("browser", 43_000L, hour), sessions.last())
+    }
+
+    @Test
+    fun activityWhosePauseGotLostDoesNotContinueTheApp() {
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "chat", "Main"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 30_000L, "chat", "Conversation"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 600_000L, "chat", "Conversation"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 600_500L, "launcher", "Home"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 660_000L, "launcher", "Home"),
+            ),
+            openSessionEnd = hour,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+        assertEquals(
+            listOf(Triple("chat", 0L, 600_500L), Triple("launcher", 600_500L, 660_000L)),
+            sessions,
+        )
+    }
+
+    @Test
+    fun lateStopOfAnOlderInstanceDoesNotEndAContinuedApp() {
+        // In a work profile, an app can close with a STOPPED only.
+        for (close in listOf(UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED)) {
+            val events = listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, 10_000L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 10_200L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_RESUMED, 12_000L, "launcher", "Home"),
+                event(close, 14_000L, "launcher", "Home"),
+                event(UsageEvents.Event.ACTIVITY_STOPPED, 15_500L, "browser", "Tabs"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "browser", "Tabs"),
+            )
+            val continued = Triple("browser", 14_000L, hour)
+            assertEquals(continued, parse(*events.toTypedArray()).last())
+            assertEquals(listOf(continued), replay(events, 14_000L, "browser", "Tabs"))
+        }
+    }
+
+    /** What the watcher does on its next run: read again from the stored session's start. */
+    private fun replay(events: List<UsageEvent>, start: Long, pkg: String, cls: String, now: Long? = null) =
+        parseForegroundSessions(
+            events.filter { it.timeStamp >= start - LIFECYCLE_LOOKBACK },
+            openSessionEnd = now, storedSessionStart = start, sessionsSince = start,
+            storedActivity = pkg to cls,
+        ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+
+    @Test
+    fun replayFromASessionContinuedAfterRecentsExtendsIt() {
+        assertEquals(
+            listOf(Triple("browser", 23_000L, hour / 2)),
+            replay(glanceAtRecents, 23_000L, "browser", "Tabs", now = hour / 2),
+        )
+        assertEquals(
+            listOf(Triple("browser", 23_000L, hour), Triple("launcher", hour + 100L, hour + 5_000L)),
+            replay(glanceAtRecents + leaveBrowser, 23_000L, "browser", "Tabs"),
+        )
+    }
+
+    @Test
+    fun replayAfterAndroidForgotTheStoredSessionDoesNotContinueIt() {
+        val daysLater = 20 * 24 * hour
+        val sessions = replay(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, daysLater, "mail", "Inbox"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, daysLater + 10_000L, "mail", "Inbox"),
+            ),
+            23_000L, "browser", "Tabs",
+        )
+        assertEquals(listOf(Triple("mail", daysLater, daysLater + 10_000L)), sessions)
     }
 
     @Test
