@@ -44,6 +44,7 @@ class FailedEventReadTest {
         Datastore.failedBucket = null
         Datastore.stored = "[]"
         Datastore.inserted = 0
+        Datastore.failWrites = false
         Datastore.reads.clear()
         UsageSource.queries = 0
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
@@ -183,6 +184,7 @@ class FailedEventReadTest {
             var failedBucket: String? = null
             var stored = "[]"
             var inserted = 0
+            var failWrites = false
             val reads = mutableListOf<String>()
         }
 
@@ -204,8 +206,9 @@ class FailedEventReadTest {
         }
 
         @Implementation
-        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
+        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
             inserted++
+            return !failWrites
         }
     }
 }

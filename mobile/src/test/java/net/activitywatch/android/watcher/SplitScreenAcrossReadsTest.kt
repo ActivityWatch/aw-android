@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.os.SystemClock
 import com.jakewharton.threetenabp.AndroidThreeTen
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
@@ -28,32 +29,34 @@ import org.threeten.bp.Instant
 @Config(
     sdk = [28], application = Application::class,
     shadows = [SplitScreenAcrossReadsTest.Datastore::class],
-    instrumentedPackages = ["net.activitywatch.android.RustInterface"],
+    // The parser too, so that it reads the clock this test sets.
+    instrumentedPackages = ["net.activitywatch.android.RustInterface", "net.activitywatch.android.parser"],
 )
 class SplitScreenAcrossReadsTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
-    private val minute = 60_000L
-    private val now = System.currentTimeMillis()
+    private val start = 1_800_000_000_000L
 
     @Before
     fun setup() {
         AndroidThreeTen.init(context)
         Datastore.sessions.clear()
+        Datastore.failWrites = false
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
             context.packageName, AppOpsManager.MODE_ALLOWED)
     }
 
-    private fun happened(type: Int, minutesAgo: Long, app: String) {
+    private fun happened(type: Int, minute: Long, app: String) {
         val usage = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         shadowOf(usage).addEvent(
-            EventBuilder.buildEvent().setEventType(type).setTimeStamp(now - minutesAgo * minute)
+            EventBuilder.buildEvent().setEventType(type).setTimeStamp(start + minute * 60_000L)
                 .setPackage(app).setClass("$app.Main").build()
         )
     }
 
     /** A new watcher each time: Android may have ended the app's process in between. */
-    private fun readUsage() {
+    private fun readUsageAt(minute: Long) {
+        SystemClock.setCurrentTimeMillis(start + minute * 60_000L)
         val watcher = SessionEventWatcher(context)
         val init = OffThreadInit("test-datastore", "test", isMainThread = { false }) { RustInterface(context) }
         watcher.javaClass.getDeclaredField("rust\$delegate").apply { isAccessible = true }
@@ -63,25 +66,44 @@ class SplitScreenAcrossReadsTest {
 
     @Test
     fun appThatStaysOpenGetsItsTimeAfterAReadDuringTheSplit() {
-        happened(UsageEvents.Event.ACTIVITY_RESUMED, 60, "video")
-        happened(UsageEvents.Event.ACTIVITY_RESUMED, 55, "chat")
-        readUsage()
-        happened(UsageEvents.Event.ACTIVITY_PAUSED, 50, "chat")
-        readUsage()
-        readUsage()
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 10, "chat")
+        readUsageAt(30)
+        readUsageAt(60)
 
+        assertStored("video" to 5L, "chat" to 5L, "video" to 50L)
+    }
+
+    @Test
+    fun aFailedWriteKeepsTheAppsBehindTheSessionStoredBefore() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 10, "chat")
+        Datastore.failWrites = true
+        readUsageAt(30)
+        Datastore.failWrites = false
+        readUsageAt(60)
+
+        assertStored("video" to 5L, "chat" to 5L, "video" to 50L)
+    }
+
+    private fun assertStored(vararg appMinutes: Pair<String, Long>) {
         assertEquals(
-            listOf("video" to 5L, "chat" to 5L, "video" to 50L),
+            appMinutes.toList(),
             Datastore.sessions.values.map { it.getJSONObject("data").getString("package") to
                 Math.round(it.getDouble("duration") / 60) },
         )
     }
 
-    /** Keeps one event per start, as the server's merge does. */
+    /** Keeps one event per start, with the later end, as the server's merge does. */
     @Implements(RustInterface::class, isInAndroidSdk = false)
     class Datastore {
         companion object {
             val sessions = sortedMapOf<String, JSONObject>()
+            var failWrites = false
         }
 
         @Implementation
@@ -98,10 +120,13 @@ class SplitScreenAcrossReadsTest {
             JSONArray(if (bucketId == SESSION_BUCKET_ID) listOfNotNull(sessions.values.lastOrNull()) else emptyList<Any>())
 
         @Implementation
-        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
-            if (bucketId != SESSION_BUCKET_ID) return
+        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
+            if (failWrites) return false
+            if (bucketId != SESSION_BUCKET_ID) return true
+            val before = sessions["$timestamp"]?.getDouble("duration") ?: 0.0
             sessions["$timestamp"] = JSONObject().put("timestamp", "$timestamp")
-                .put("duration", duration).put("data", data)
+                .put("duration", maxOf(before, duration)).put("data", data)
+            return true
         }
     }
 }

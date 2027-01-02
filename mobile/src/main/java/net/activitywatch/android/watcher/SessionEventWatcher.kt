@@ -153,14 +153,17 @@ class SessionEventWatcher(val context: Context) {
         val unlockTimestamps = batch.unlockTimestamps
 
         var eventsSent = 0
+        val storedSessions = mutableListOf<AppSession>()
 
         for (session in sessions) {
             // Insert session as individual event
             val storedData = lastStoredData.takeIf { session.startTime == storedStart }
-            insertSessionAsEvent(session, storedData)
+            if (insertSessionAsEvent(session, storedData)) storedSessions.add(session)
             eventsSent++
         }
-        sessions.lastOrNull()?.let { prefs.setAppsBehindSession(it.startTime, it.behind) }
+        // Only for a session that is stored: after a failed write, the next read starts from the
+        // session before it and still needs the apps behind that one.
+        storedSessions.lastOrNull()?.let { prefs.setAppsBehindSession(it.startTime, it.behind) }
         
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
@@ -176,18 +179,19 @@ class SessionEventWatcher(val context: Context) {
     /**
      * Insert a single session as an individual event (not a heartbeat)
      */
-    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null) {
-        val ri = rustInterface() ?: return
+    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null): Boolean {
+        val ri = rustInterface() ?: return false
         val startInstant = DateTimeUtils.toInstant(java.util.Date(session.startTime))
         val duration = session.durationSeconds
         val data = storedData ?: session.toEventData()
 
         // Use insertEvent method to insert as discrete event
         // This prevents merging behavior and treats each session as a separate event
-        ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
+        val stored = ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
 
         // Off by default, also in release builds: the system log ends up in bug reports.
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Inserted session event for ${session.appName}: ${SessionUtils.formatDuration(session.durationMs)} (${session.startTime} - ${session.endTime})")
+        return stored
     }
 
     /**
