@@ -80,4 +80,36 @@ class WebWatcherEmptyTabTest {
 
         assertEquals("example.org", tracker.handleUrl(null, null)?.url)
     }
+
+    private fun firefoxAddressBar(description: String) {
+        val firefox = "org.mozilla.firefox"
+        val root = AccessibilityNodeInfo.obtain().apply { packageName = firefox }
+        shadowOf(root).addChild(AccessibilityNodeInfo.obtain().apply {
+            viewIdResourceName = "ADDRESSBAR_URL_BOX"
+            contentDescription = description
+        })
+        shadowOf(service).setRootInActiveWindow(root)
+        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            .apply { packageName = firefox })
+    }
+
+    @Test
+    fun `Firefox's home screen and search results end the visit`() {
+        // Both as read from Firefox 162.
+        for (description in listOf("Search", " pizza near me. Search or enter address")) {
+            firefoxAddressBar(" example.org. Search or enter address")
+            assertEquals("org.mozilla.firefox", tracker.currentBrowser)
+
+            firefoxAddressBar(description)
+
+            assertNull(description, tracker.currentBrowser)
+        }
+    }
+
+    @Test
+    fun `a Firefox custom tab is recorded under its address, not its title`() {
+        firefoxAddressBar("Example Domain example.com. Search or enter address")
+
+        assertEquals("example.com", tracker.handleUrl(null, null)?.url)
+    }
 }
