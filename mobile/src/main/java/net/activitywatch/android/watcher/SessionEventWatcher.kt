@@ -166,10 +166,12 @@ class SessionEventWatcher(val context: Context) {
         for (session in sessions) {
             // Insert session as individual event
             val storedData = lastStoredData.takeIf { session.startTime == storedStart }
-            if (insertSessionAsEvent(session, storedData)) {
-                storedSessions.add(session)
-                eventsSent++
+            if (!insertSessionAsEvent(session, storedData)) {
+                // A later cursor would skip this failed session on the next read.
+                break
             }
+            storedSessions.add(session)
+            eventsSent++
         }
         // Only discard older contexts after a commit, and select the actual stored cursor:
         // an automatic batch commit may have rolled back previously accepted inserts.

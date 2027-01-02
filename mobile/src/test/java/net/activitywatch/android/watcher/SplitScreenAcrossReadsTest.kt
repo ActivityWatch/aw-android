@@ -45,6 +45,7 @@ class SplitScreenAcrossReadsTest {
         Datastore.sessions.clear()
         Datastore.durableSessions.clear()
         Datastore.failWrites = false
+        Datastore.failWritesForPackage = null
         Datastore.failCommits = false
         Datastore.failReadAfterCommit = false
         Datastore.failNextSessionRead = false
@@ -141,6 +142,21 @@ class SplitScreenAcrossReadsTest {
     }
 
     @Test
+    fun failedMiddleInsertDoesNotAdvanceTheCursorPastMissingTime() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 10, "notes")
+        Datastore.failWritesForPackage = "chat"
+        assertEquals(1, readUsageAt(15))
+        assertStored("video" to 5L)
+
+        Datastore.failWritesForPackage = null
+        Datastore.restart()
+        readUsageAt(60)
+        assertStored("video" to 5L, "chat" to 5L, "notes" to 50L)
+    }
+
+    @Test
     fun failedCleanupReadKeepsContextsAndDoesNotInterruptCollection() {
         happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
         happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
@@ -196,6 +212,7 @@ class SplitScreenAcrossReadsTest {
             val sessions = sortedMapOf<String, JSONObject>()
             val durableSessions = sortedMapOf<String, JSONObject>()
             var failWrites = false
+            var failWritesForPackage: String? = null
             var failCommits = false
             var failReadAfterCommit = false
             var failNextSessionRead = false
@@ -241,7 +258,7 @@ class SplitScreenAcrossReadsTest {
 
         @Implementation
         fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
-            if (failWrites) return false
+            if (failWrites || data.optString("package") == failWritesForPackage) return false
             if (bucketId != SESSION_BUCKET_ID) return true
             if (data.optString("package") == throwOnPackage) error("insert failed")
             val before = sessions["$timestamp"]?.getDouble("duration") ?: 0.0
