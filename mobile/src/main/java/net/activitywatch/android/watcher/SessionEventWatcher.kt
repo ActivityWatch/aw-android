@@ -2,6 +2,7 @@ package net.activitywatch.android.watcher
 
 import android.content.Context
 import android.util.Log
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.data.AppSession
@@ -138,24 +139,53 @@ class SessionEventWatcher(val context: Context) {
 
         val startTimestamp = nextQueryStartTimestamp()
         val storedStart = lastUpdated?.toEpochMilli()
+        val prefs = AWPreferences(context)
+        val storedBehind = storedStart?.let(prefs::appsBehindSession).orEmpty()
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
         val storedActivity = lastStoredData?.let { it.optString("package") to it.optString("classname") }
         val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity
+            startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity, storedBehind
         )
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps
 
+        // Save every possible next cursor before inserting. A process death or a later
+        // insert throwing must not leave a stored session without its replay context.
+        if (sessions.isNotEmpty() && !prefs.prepareAppsBehindSessions(
+                sessions.associate { it.startTime to it.behind }
+            )) {
+            Log.w(TAG, "Skipping session batch after failing to save replay context")
+            return 0
+        }
         var eventsSent = 0
+        val storedSessions = mutableListOf<AppSession>()
 
         for (session in sessions) {
             // Insert session as individual event
             val storedData = lastStoredData.takeIf { session.startTime == storedStart }
-            insertSessionAsEvent(session, storedData)
+            if (!insertSessionAsEvent(session, storedData)) {
+                // A later cursor would skip this failed session on the next read.
+                break
+            }
+            storedSessions.add(session)
             eventsSent++
+        }
+        // Only discard older contexts after a commit, and select the actual stored cursor:
+        // an automatic batch commit may have rolled back previously accepted inserts.
+        if (storedSessions.isNotEmpty() && ri.commitEvents()) {
+            val durableStart = try {
+                getLastEvent(SESSION_BUCKET_ID)?.let(::eventStart)?.toEpochMilli()
+            } catch (e: Exception) {
+                // Cleanup is optional: retain all contexts if the durable cursor is unreadable.
+                Log.w(TAG, "Keeping replay contexts after failing to read committed session", e)
+                null
+            }
+            durableStart?.let {
+                prefs.setAppsBehindSession(it, prefs.appsBehindSession(it))
+            }
         }
         
         for (timestamp in unlockTimestamps) {
@@ -172,18 +202,19 @@ class SessionEventWatcher(val context: Context) {
     /**
      * Insert a single session as an individual event (not a heartbeat)
      */
-    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null) {
-        val ri = rustInterface() ?: return
+    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null): Boolean {
+        val ri = rustInterface() ?: return false
         val startInstant = DateTimeUtils.toInstant(java.util.Date(session.startTime))
         val duration = session.durationSeconds
         val data = storedData ?: session.toEventData()
 
         // Use insertEvent method to insert as discrete event
         // This prevents merging behavior and treats each session as a separate event
-        ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
+        val stored = ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
 
         // Off by default, also in release builds: the system log ends up in bug reports.
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Inserted session event for ${session.appName}: ${SessionUtils.formatDuration(session.durationMs)} (${session.startTime} - ${session.endTime})")
+        return stored
     }
 
     /**

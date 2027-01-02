@@ -88,6 +88,35 @@ class AWPreferences(context: Context) {
             .apply()
     }
 
+    // The apps behind the last stored session (AppSession.behind), for the next read. Empty
+    // unless they were stored for the session that started at [sessionStart].
+    fun appsBehindSession(sessionStart: Long): Map<String, String> {
+        val stored = savedAppContexts().firstOrNull { it.substringBefore("\n") == "$sessionStart" }
+            ?: return emptyMap()
+        return stored.split("\n").drop(1).associate { it.substringBefore("/") to it.substringAfter("/") }
+    }
+
+    private fun savedAppContexts(): Set<String> =
+        sharedPreferences.getStringSet("appsBehindSessions", null)
+            ?: setOfNotNull(sharedPreferences.getString("appsBehindSession", null))
+
+    private fun appContextValue(sessionStart: Long, apps: Map<String, String>): String =
+        (listOf("$sessionStart") + apps.map { "${it.key}/${it.value}" }).joinToString("\n")
+
+    // Write ahead of the events: any of these starts may become the durable cursor. Keep
+    // earlier contexts too, until the datastore confirms its transaction was committed.
+    fun prepareAppsBehindSessions(sessions: Map<Long, Map<String, String>>): Boolean {
+        val values = savedAppContexts().associateBy { it.substringBefore("\n") }.toMutableMap()
+        sessions.forEach { (start, apps) -> values["$start"] = appContextValue(start, apps) }
+        return sharedPreferences.edit().putStringSet("appsBehindSessions", values.values.toSet()).commit()
+    }
+
+    fun setAppsBehindSession(sessionStart: Long, apps: Map<String, String>) {
+        sharedPreferences.edit().putStringSet(
+            "appsBehindSessions", setOf(appContextValue(sessionStart, apps))
+        ).remove("appsBehindSession").commit()
+    }
+
     fun hasMigratedNotifyOptIn(): Boolean {
         return sharedPreferences.getBoolean("hasMigratedNotifyOptIn", false)
     }

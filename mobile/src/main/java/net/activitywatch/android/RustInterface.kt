@@ -210,9 +210,11 @@ class RustInterface(context: Context? = null) {
      * It keeps them in an open transaction for up to 15 seconds, and they are lost if the
      * process is killed. Writing a setting commits that transaction before it returns.
      */
-    internal fun commitEvents() {
+    internal fun commitEvents(): Boolean {
         val response = setSetting("androidLastRestart", JSONObject.quote(Instant.now().toString()))
-        writeErrorOf(response)?.let { Log.w(TAG, "Could not commit events: $it") }
+        val error = writeErrorOf(response)
+        error?.let { Log.w(TAG, "Could not commit events: $it") }
+        return error == null
     }
 
     fun sayHello(to: String): String {
@@ -362,11 +364,13 @@ class RustInterface(context: Context? = null) {
      * @param timestamp The exact start time of the event
      * @param duration The precise duration in seconds
      * @param data Event metadata (app name, package, etc.)
+     * @return whether the datastore accepted the event
      */
-    fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject) {
+    fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
         val event = Event(timestamp, duration, data)
         val msg = heartbeat(bucket_id, event.toString(), 0.0)
         writeFailures.record(bucket_id, msg)
+        return writeErrorOf(msg) == null
     }
 
     /**
