@@ -79,5 +79,11 @@
             android:textColor="?android:attr/textColorSecondary"
             android:text="ActivityWatch can sync data between devices. Choose a directory accessible to your sync tool (e.g. Syncthing, Dropbox), such as a new folder inside Documents or Downloads. Android 11 and later refuse the Downloads folder itself.\n\nSync is off by default. Enable it only after selecting a directory." />
 
+        <Button
+            android:id="@+id/btn_remote_usage_sync"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/remote_usage_title" />
+
     </LinearLayout>
 </ScrollView>
