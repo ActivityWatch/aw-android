@@ -36,7 +36,8 @@ import kotlinx.coroutines.withContext
 const val bucket_id = SESSION_BUCKET_ID
 const val unlock_bucket_id = UNLOCK_BUCKET_ID
 
-class UsageStatsWatcher constructor(val context: Context) {
+class UsageStatsWatcher constructor(context: Context) {
+    val context: Context = context.applicationContext ?: context
     // Same off-thread init as WebWatcher/MediaWatcher (aw-android#262): constructing
     // RustInterface on MainActivity / AlarmReceiver / TestFragment blocked those
     // callers on loadLibrary + JNI initialize even when they only wanted setupAlarm().
@@ -45,9 +46,9 @@ class UsageStatsWatcher constructor(val context: Context) {
         OffThreadInit(
             threadName = "UsageStatsWatcher-init",
             logTag = TAG,
-        ) { RustInterface(context.applicationContext) }
+        ) { RustInterface(this.context) }
     }
-    private val sessionWatcher by lazy { SessionEventWatcher(context) }
+    private val sessionWatcher by lazy { SessionEventWatcher(this.context) }
 
     var lastUpdated: Instant? = null
     var useSessionBasedEvents = true // Toggle between individual events and session-based events
@@ -61,14 +62,6 @@ class UsageStatsWatcher constructor(val context: Context) {
         const val TAG = "UsageStatsWatcher"
 
         fun isUsageAllowed(context: Context): Boolean {
-            // https://stackoverflow.com/questions/27215013/check-if-my-application-has-usage-access-enabled
-            val applicationInfo: ApplicationInfo = try {
-                context.packageManager.getApplicationInfo(context.packageName, 0)
-            } catch (e: PackageManager.NameNotFoundException) {
-                Log.e(TAG, e.toString())
-                return false
-            }
-
             return getUsageStatsPermissionsStatus(context)
         }
 
@@ -230,13 +223,15 @@ class UsageStatsWatcher constructor(val context: Context) {
 
             // TODO: Fix issues that occur when usage stats events are out of order (RESUME before PAUSED)
             var heartbeatsSent = 0
-            val usageEvents = usm.queryEvents(lastUpdated?.toEpochMilli() ?: 0L, Long.MAX_VALUE)
+            val usageEvents = usm.queryEvents(lastUpdated?.toEpochMilli() ?: 0L, Long.MAX_VALUE) ?: return 0
+            val event = UsageEvents.Event()
+            val labelCache = HashMap<String, String>()
             nextEvent@ while(usageEvents.hasNextEvent()) {
-                val event = UsageEvents.Event()
                 usageEvents.getNextEvent(event)
 
                 // Log screen unlock
-                if(event.eventType !in arrayListOf(UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.ACTIVITY_PAUSED)) {
+                if(event.eventType != UsageEvents.Event.ACTIVITY_RESUMED &&
+                    event.eventType != UsageEvents.Event.ACTIVITY_PAUSED) {
                     if(event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN){
                         val timestamp = DateTimeUtils.toInstant(java.util.Date(event.timeStamp))
                         // NOTE: getLastEventTime() returns the last time of an event from  the activity bucket(bucket_id)
@@ -250,7 +245,12 @@ class UsageStatsWatcher constructor(val context: Context) {
                 }
 
                 // Log activity
-                val awEvent = Event.fromUsageEvent(event, context, includeClassname = true)
+                val awEvent = Event.fromUsageEvent(
+                    event,
+                    context,
+                    includeClassname = true,
+                    appLabelCache = labelCache,
+                )
                 val pulsetime: Double
                 when(event.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED -> {

@@ -16,7 +16,8 @@ import kotlinx.coroutines.*
 const val SESSION_BUCKET_ID = "aw-watcher-android"
 const val UNLOCK_BUCKET_ID = "aw-watcher-android-unlock"
 
-class SessionEventWatcher(val context: Context) {
+class SessionEventWatcher(context: Context) {
+    val context: Context = context.applicationContext ?: context
     // Lazy so constructing SessionEventWatcher on the main thread (e.g. from the
     // lifecycleScope.launch body in MainActivity.onResume, which runs inline via
     // Dispatchers.Main.immediate) does not call Thread.start() on the UI thread.
@@ -27,9 +28,9 @@ class SessionEventWatcher(val context: Context) {
         OffThreadInit(
             threadName = "SessionEventWatcher-init",
             logTag = TAG,
-        ) { RustInterface(context.applicationContext) }
+        ) { RustInterface(this.context) }
     }
-    private val sessionParser = SessionParser(context)
+    private val sessionParser = SessionParser(this.context)
 
     var lastUpdated: Instant? = null
 
