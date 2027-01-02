@@ -19,10 +19,15 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val TAG = "SyncSettingsActivity"
 
@@ -127,6 +132,11 @@ class SyncSettingsActivity : AppCompatActivity() {
     // Guards against the switch listener firing when we set isChecked programmatically
     private var isUpdatingSwitch = false
 
+    // Main thread only. Last resolved (uri, displayName), so resumes don't re-query the provider.
+    private var resolvedDirName: Pair<String, String>? = null
+    private var resolvingDirUri: String? = null
+    private var displayNameJob: Job? = null
+
     private val syncStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AWPreferences.LAST_SYNC_STATUS_CHANGED_ACTION) {
@@ -186,6 +196,7 @@ class SyncSettingsActivity : AppCompatActivity() {
                 }
 
                 prefs.setSyncDirUri(uri.toString())
+                resolvedDirName = null
                 updateSyncDirStatus()
                 Toast.makeText(this, "Sync directory configured", Toast.LENGTH_SHORT).show()
             }
@@ -210,7 +221,8 @@ class SyncSettingsActivity : AppCompatActivity() {
         tvNextSyncStatus = findViewById(R.id.tv_next_sync_status)
         btnChooseDir = findViewById(R.id.btn_choose_sync_dir)
 
-        refreshUI()
+        // onResume() runs right after onCreate() and refreshes the UI; doing it here too
+        // queried the SAF provider twice on every launch.
 
         switchSyncEnabled.setOnCheckedChangeListener { _: CompoundButton, isChecked: Boolean ->
             if (isUpdatingSwitch) return@setOnCheckedChangeListener
@@ -306,19 +318,54 @@ class SyncSettingsActivity : AppCompatActivity() {
 
     private fun updateSyncDirStatus() {
         val uriStr = prefs.getSyncDirUri()
-        tvSyncDirStatus.text = if (uriStr != null) {
-            val displayName = resolveDisplayName(Uri.parse(uriStr)) ?: uriStr
-            "Directory: $displayName"
-        } else {
-            "No sync directory configured. Tap \"Choose Directory\" to select one accessible to Syncthing or other sync tools."
+        if (uriStr == null) {
+            displayNameJob?.cancel()
+            resolvingDirUri = null
+            resolvedDirName = null
+            tvSyncDirStatus.text =
+                "No sync directory configured. Tap \"Choose Directory\" to select one accessible to Syncthing or other sync tools."
+            return
+        }
+        val cached = resolvedDirName
+        if (cached != null && cached.first == uriStr) {
+            tvSyncDirStatus.text = "Directory: ${cached.second}"
+            return
+        }
+        if (displayNameJob?.isActive == true && resolvingDirUri == uriStr) {
+            return
+        }
+        // The display name comes from the DocumentsProvider over Binder, which can block for
+        // a long time (cloud providers, cold start). Show the URI now and resolve off the UI thread.
+        tvSyncDirStatus.text = "Directory: $uriStr"
+        displayNameJob?.cancel()
+        resolvingDirUri = uriStr
+        val appContext = applicationContext
+        displayNameJob = lifecycleScope.launch {
+            try {
+                val resolved = withContext(Dispatchers.IO) {
+                    resolveDisplayName(appContext, Uri.parse(uriStr))
+                }
+                if (prefs.getSyncDirUri() == uriStr) {
+                    if (resolved != null) {
+                        resolvedDirName = uriStr to resolved
+                        tvSyncDirStatus.text = "Directory: $resolved"
+                    } else {
+                        tvSyncDirStatus.text = "Directory: $uriStr"
+                    }
+                }
+            } finally {
+                if (resolvingDirUri == uriStr) {
+                    resolvingDirUri = null
+                }
+            }
         }
     }
 
     // Resolve a content:// tree URI to a human-readable path like "Downloads" or "Documents/aw-sync"
-    private fun resolveDisplayName(uri: Uri): String? {
+    private fun resolveDisplayName(context: Context, uri: Uri): String? {
         return try {
             val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
-            contentResolver.query(docUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
+            context.contentResolver.query(docUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         } catch (_: Exception) {
