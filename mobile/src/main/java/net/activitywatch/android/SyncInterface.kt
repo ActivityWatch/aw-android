@@ -595,13 +595,13 @@ class SyncInterface(context: Context) {
         counts: IntArray,
     ): Map<String, DocumentFile> {
         val entries = sourceDir.listFiles() ?: throw IOException("Could not list ${sourceDir.path}")
-        // One listing per directory. DocumentFile.findFile() re-lists the directory and
-        // queries every child's name on each call, which made each entry cost a full scan.
-        val destEntries = destDir.listFiles().associateBy { it.name }
+        // Single query fetching id, name, MIME type, size, and last-modified for every child.
+        // Avoids DocumentFile.findFile() rescans and per-entry isDirectory/length/lastModified IPCs.
+        val destEntries = listSafChildren(destDir).associateBy { it.name }
         val matches = SafMirrorCleanup.matchChildren(
             entries.map { it.name },
-            destEntries.keys.filterNotNull(),
-            destEntries.filterValues { it.isDirectory }.keys.filterNotNull(),
+            destEntries.keys,
+            destEntries.filterValues { it.isDirectory }.keys,
             entries.filter { it.isDirectory }.map { it.name },
         )
         val mirroredDirs = mutableMapOf<String, DocumentFile>()
@@ -619,13 +619,13 @@ class SyncInterface(context: Context) {
                     // storage would otherwise uniquify the new name (#402).
                     val existing = matches[entry.name]?.let { destEntries[it] }
                     val subDir = when {
-                        existing != null && existing.isDirectory -> existing
+                        existing != null && existing.isDirectory -> existing.doc
                         existing != null -> {
                             Log.w(TAG, "SAF entry ${entry.name} exists but is not a directory")
                             counts[1]++
                             continue
                         }
-                        else -> destDir.createDirectory(entry.name)
+                        else -> createSafDirectory(destDir, entry.name)
                     }
                     if (subDir == null) {
                         Log.w(TAG, "Could not create SAF directory for ${entry.name}")
@@ -637,7 +637,7 @@ class SyncInterface(context: Context) {
                     if ((existing == null && subDir.name != entry.name) ||
                         mirroredDirs.values.any { it.uri == subDir.uri } ||
                         matches.any { (source, dest) ->
-                            source != entry.name && destEntries[dest]?.uri == subDir.uri
+                            source != entry.name && destEntries[dest]?.doc?.uri == subDir.uri
                         }
                     ) {
                         Log.w(TAG, "SAF cannot represent distinct directory ${entry.name}")
@@ -671,7 +671,7 @@ class SyncInterface(context: Context) {
                     val sourceModified = entry.lastModified()
                     if (existingFile != null) {
                         val current = SafMirrorStamp(
-                            sourceLength, sourceModified, existingFile.length(), existingFile.lastModified()
+                            sourceLength, sourceModified, existingFile.length, existingFile.lastModified
                         )
                         if (safMirrorIsUpToDate(previous[relativePath], current)) {
                             written[relativePath] = current
@@ -679,8 +679,8 @@ class SyncInterface(context: Context) {
                             continue
                         }
                     }
-                    val dest = existingFile
-                        ?: destDir.createFile("application/octet-stream", entry.name)
+                    val dest = existingFile?.doc
+                        ?: createSafFile(destDir, "application/octet-stream", entry.name)
                     if (dest == null) {
                         Log.w(TAG, "Could not create SAF file for ${entry.name}")
                         counts[1]++
@@ -701,11 +701,12 @@ class SyncInterface(context: Context) {
                         counts[1]++
                         continue
                     }
-                    out.use { FileInputStream(entry).use { inp -> inp.copyTo(it) } }
+                    out.use { FileInputStream(entry).use { inp -> inp.copyTo(it, SAF_COPY_BUFFER_SIZE) } }
                     counts[0]++
-                    // Queried again: the provider assigns the copy's size and timestamp.
+                    // Queried again in one IPC: the provider assigns the copy's size and timestamp.
+                    val (destLength, destModified) = querySafFileMetadata(dest)
                     written[relativePath] =
-                        SafMirrorStamp(sourceLength, sourceModified, dest.length(), dest.lastModified())
+                        SafMirrorStamp(sourceLength, sourceModified, destLength, destModified)
                 }
             } catch (e: IOException) {
                 Log.w(TAG, "Failed to copy ${entry.name} to SAF dir: ${e.message}")
@@ -780,14 +781,11 @@ class SyncInterface(context: Context) {
             SanitizedHostnameMigration.isCaseFoldedSameDir(File(syncDir, ownHostnameName), it, deviceId)
         } ?: return
         if (cancelRequested) throw IOException("SAF mirror cancelled")
-        val safFiles =
-            safDeviceDir.listFiles().filter { !it.isDirectory && it.name != null }.associateBy {
-                it.name!!
-            }
+        val safFiles = listSafChildren(safDeviceDir).filter { !it.isDirectory }.associateBy { it.name }
         val stale = SafMirrorCleanup.staleDatabaseFiles(localFileNames, safFiles.keys)
         for (name in stale.sorted()) {
             if (cancelRequested) throw IOException("SAF mirror cancelled")
-            if (safFiles.getValue(name).delete()) {
+            if (safFiles.getValue(name).doc.delete()) {
                 Log.i(TAG, "Removed stale SAF database file '$name'")
             } else {
                 throw IOException("Could not remove stale SAF database file '$name'")
@@ -802,9 +800,13 @@ class SyncInterface(context: Context) {
         val legacy = legacyDeviceHostnames(appContext)
         val deviceId = localDeviceId()
         val mirroredName = mirroredHostnameDir.name ?: return
-        for (name in SafMirrorCleanup.staleSafHostnames(legacy, mirroredName)) {
-            val stale = safDir.findFile(name) ?: continue
-            if (!stale.isDirectory || stale.uri == mirroredHostnameDir.uri) continue
+        val staleNames = SafMirrorCleanup.staleSafHostnames(legacy, mirroredName)
+        if (staleNames.isEmpty()) return
+        // List root directories once rather than calling safDir.findFile() per candidate.
+        val rootDirs = listSafChildren(safDir).filter { it.isDirectory }.associateBy { it.name }
+        for (name in staleNames) {
+            val stale = rootDirs[name]?.doc ?: continue
+            if (stale.uri == mirroredHostnameDir.uri) continue
             val removed =
                 if (deviceId != null) {
                     // Scoped deletion: only remove this device's subdirectory, and
@@ -812,13 +814,14 @@ class SyncInterface(context: Context) {
                     // Verify via ContentResolver.query directly so a transient SAF query
                     // failure (which DocumentFile.listFiles() silently maps to emptyArray())
                     // can never trigger recursive deletion of peer data.
-                    val initialCount = querySafChildCountOrNull(stale)
-                    if (initialCount == null) {
+                    val children = querySafChildrenCompleteOrNull(stale)
+                    if (children == null) {
                         Log.w(TAG, "Leaving stale SAF hostname dir '$name'; could not verify contents")
                         false
                     } else {
-                        val deviceDir = stale.findFile(deviceId)
-                        val deviceGone = deviceDir == null || deleteDocumentRecursively(deviceDir)
+                        val deviceDir = children.firstOrNull { it.name == deviceId }
+                        val deviceGone = deviceDir == null ||
+                            deleteDocumentRecursively(deviceDir.doc, isDirectoryHint = deviceDir.isDirectory)
                         val remainingCount = if (deviceGone) querySafChildCountOrNull(stale) else null
                         deviceGone && remainingCount != null && (remainingCount > 0 || stale.delete())
                     }
@@ -835,6 +838,133 @@ class SyncInterface(context: Context) {
                 Log.w(TAG, "Could not remove stale SAF hostname dir '$name'")
             }
         }
+    }
+
+    private fun createSafDirectory(parent: DocumentFile, name: String): DocumentFile? {
+        if (parent.uri.scheme != "content") return parent.createDirectory(name)
+        return try {
+            val created = DocumentsContract.createDocument(
+                appContext.contentResolver,
+                parent.uri,
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                name,
+            ) ?: return null
+            DocumentFile.fromSingleUri(appContext, created)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not create SAF directory '$name': ${e.message}")
+            null
+        }
+    }
+
+    private fun createSafFile(parent: DocumentFile, mimeType: String, name: String): DocumentFile? {
+        if (parent.uri.scheme != "content") return parent.createFile(mimeType, name)
+        return try {
+            val created = DocumentsContract.createDocument(
+                appContext.contentResolver,
+                parent.uri,
+                mimeType,
+                name,
+            ) ?: return null
+            DocumentFile.fromSingleUri(appContext, created)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not create SAF file '$name': ${e.message}")
+            null
+        }
+    }
+
+    private fun listSafChildren(dir: DocumentFile): List<SafChild> {
+        val uri = dir.uri
+        if (uri.scheme == "content") {
+            return querySafChildren(dir) ?: emptyList()
+        }
+        return dir.listFiles().mapNotNull { doc ->
+            val name = doc.name ?: return@mapNotNull null
+            SafChild(doc, name, doc.isDirectory, doc.length(), doc.lastModified())
+        }
+    }
+
+    private fun querySafChildren(dir: DocumentFile, requireComplete: Boolean = false): List<SafChild>? {
+        return try {
+            val uri = dir.uri
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                uri,
+                DocumentsContract.getDocumentId(uri),
+            )
+            val cursor = appContext.contentResolver.query(
+                childrenUri,
+                SAF_CHILD_PROJECTION,
+                null,
+                null,
+                null,
+            ) ?: return null
+            cursor.use {
+                if (requireComplete && SafMirrorCleanup.completeChildCount(it) == null) {
+                    return null
+                }
+                val idCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                val modifiedCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val children = ArrayList<SafChild>(it.count.coerceAtLeast(0))
+                while (it.moveToNext()) {
+                    val docId = it.getString(idCol)
+                    val name = it.getString(nameCol)
+                    if (docId.isNullOrBlank() || name == null) continue
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
+                    val doc = DocumentFile.fromSingleUri(appContext, childUri) ?: continue
+                    val isDirectory = it.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR
+                    val length = if (it.isNull(sizeCol)) 0L else it.getLong(sizeCol)
+                    val lastModified = if (it.isNull(modifiedCol)) 0L else it.getLong(modifiedCol)
+                    children.add(SafChild(doc, name, isDirectory, length, lastModified))
+                }
+                children
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not list SAF children for ${dir.uri}: ${e.message}")
+            null
+        }
+    }
+
+    private fun querySafChildrenCompleteOrNull(dir: DocumentFile): List<SafChild>? {
+        val uri = dir.uri
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            val files = File(path).listFiles() ?: return null
+            val docMap = dir.listFiles().associateBy { it.name }
+            return files.mapNotNull { f ->
+                val doc = docMap[f.name] ?: return@mapNotNull null
+                SafChild(doc, f.name, f.isDirectory, f.length(), f.lastModified())
+            }
+        }
+        return querySafChildren(dir, requireComplete = true)
+    }
+
+    private fun querySafFileMetadata(doc: DocumentFile): Pair<Long, Long> {
+        val uri = doc.uri
+        if (uri.scheme == "content") {
+            try {
+                val cursor = appContext.contentResolver.query(
+                    uri,
+                    SAF_METADATA_PROJECTION,
+                    null,
+                    null,
+                    null,
+                )
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        val sizeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        val modifiedCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                        val length = if (sizeCol >= 0 && !it.isNull(sizeCol)) it.getLong(sizeCol) else 0L
+                        val modified = if (modifiedCol >= 0 && !it.isNull(modifiedCol)) it.getLong(modifiedCol) else 0L
+                        return length to modified
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not query metadata for ${doc.uri}: ${e.message}")
+            }
+        }
+        return doc.length() to doc.lastModified()
     }
 
     private fun querySafChildCountOrNull(dir: DocumentFile): Int? {
@@ -862,10 +992,11 @@ class SyncInterface(context: Context) {
         }
     }
 
-    private fun deleteDocumentRecursively(doc: DocumentFile): Boolean {
-        if (doc.isDirectory) {
-            for (child in doc.listFiles()) {
-                if (!deleteDocumentRecursively(child)) return false
+    private fun deleteDocumentRecursively(doc: DocumentFile, isDirectoryHint: Boolean? = null): Boolean {
+        val isDir = isDirectoryHint ?: doc.isDirectory
+        if (isDir) {
+            for (child in listSafChildren(doc)) {
+                if (!deleteDocumentRecursively(child.doc, isDirectoryHint = child.isDirectory)) return false
             }
         }
         return doc.delete()
@@ -899,6 +1030,28 @@ internal fun <T> mirroredDeviceDirectory(
 }
 
 private const val SAF_MIRROR_MANIFEST = "saf_mirror_manifest.json"
+private const val SAF_COPY_BUFFER_SIZE = 64 * 1024
+
+private val SAF_CHILD_PROJECTION = arrayOf(
+    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+    DocumentsContract.Document.COLUMN_MIME_TYPE,
+    DocumentsContract.Document.COLUMN_SIZE,
+    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+)
+
+private val SAF_METADATA_PROJECTION = arrayOf(
+    DocumentsContract.Document.COLUMN_SIZE,
+    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+)
+
+private data class SafChild(
+    val doc: DocumentFile,
+    val name: String,
+    val isDirectory: Boolean,
+    val length: Long,
+    val lastModified: Long,
+)
 
 /** Size and modification time of a source file and its SAF copy. */
 internal data class SafMirrorStamp(
