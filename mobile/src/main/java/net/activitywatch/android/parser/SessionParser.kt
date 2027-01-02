@@ -86,7 +86,12 @@ class SessionParser(private val context: Context) {
         return parseEventsIntoSessions(rawEvents, endTimestamp)
     }
 
-    class IngestBatch(val sessions: List<AppSession>, val unlockTimestamps: List<Long>)
+    /** [readAt] is when Android's usage history was read, or null if it couldn't be read. */
+    class IngestBatch(
+        val sessions: List<AppSession>,
+        val unlockTimestamps: List<Long>,
+        val readAt: Long? = null,
+    )
 
     /**
      * Sessions since [sessionsSince] and unlock (KEYGUARD_HIDDEN) timestamps since
@@ -138,7 +143,8 @@ class SessionParser(private val context: Context) {
                 openSessionEnd = currentTime, storedSessionStart = storedSessionStart,
                 sessionsSince = sessionsSince, storedActivity = storedActivity
             ),
-            unlockTimestamps = unlockTimestamps.sorted()
+            unlockTimestamps = unlockTimestamps.sorted(),
+            readAt = currentTime
         )
     }
 

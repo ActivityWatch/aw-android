@@ -7,6 +7,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.util.Log
 import com.jakewharton.threetenabp.AndroidThreeTen
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.parseEventsJSON
@@ -44,11 +45,16 @@ class FailedEventReadTest {
         Datastore.failedBucket = null
         Datastore.stored = "[]"
         Datastore.inserted = 0
+        Datastore.failWrites = false
         Datastore.reads.clear()
         UsageSource.queries = 0
+        setUsageAccess(AppOpsManager.MODE_ALLOWED)
+    }
+
+    private fun setUsageAccess(mode: Int) {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
-            context.packageName, AppOpsManager.MODE_ALLOWED)
+            context.packageName, mode)
     }
 
     private fun injectDatastore(watcher: Any) {
@@ -95,6 +101,37 @@ class FailedEventReadTest {
         assertEquals(null, watcher.lastUpdated)
         assertEquals(listOf(SESSION_BUCKET_ID, UNLOCK_BUCKET_ID), Datastore.reads)
         assertEquals(1, UsageSource.queries)
+    }
+
+    // The widget shows this time under its totals.
+    @Test
+    fun onlyACompletedReadMovesTheLastReadTime() {
+        val prefs = AWPreferences(context)
+        prefs.setLastUsageReadAt(1_000L)
+        val watcher = SessionEventWatcher(context)
+        injectDatastore(watcher)
+
+        Datastore.failedBucket = SESSION_BUCKET_ID
+        watcher.processEventsSinceLastUpdate()
+        assertEquals("failed read", 1_000L, prefs.lastUsageReadAt())
+
+        Datastore.failedBucket = null
+        setUsageAccess(AppOpsManager.MODE_IGNORED)
+        watcher.processEventsSinceLastUpdate()
+        assertEquals("no usage access", 1_000L, prefs.lastUsageReadAt())
+
+        setUsageAccess(AppOpsManager.MODE_ALLOWED)
+        val usage = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        shadowOf(usage).addEvent("video", System.currentTimeMillis() - 60_000L, UsageEvents.Event.ACTIVITY_RESUMED)
+        Datastore.failWrites = true
+        watcher.processEventsSinceLastUpdate()
+        assertEquals("failed write", 1, Datastore.inserted)
+        assertEquals("failed write", 1_000L, prefs.lastUsageReadAt())
+
+        Datastore.failWrites = false
+        val before = System.currentTimeMillis()
+        watcher.processEventsSinceLastUpdate()
+        assertTrue(prefs.lastUsageReadAt()!! in before..System.currentTimeMillis())
     }
 
     // The system log ends up in bug reports, so the apps somebody used must not be in it.
@@ -183,6 +220,7 @@ class FailedEventReadTest {
             var failedBucket: String? = null
             var stored = "[]"
             var inserted = 0
+            var failWrites = false
             val reads = mutableListOf<String>()
         }
 
@@ -204,8 +242,9 @@ class FailedEventReadTest {
         }
 
         @Implementation
-        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
+        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
             inserted++
+            return !failWrites
         }
     }
 }

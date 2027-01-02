@@ -2,6 +2,7 @@ package net.activitywatch.android.watcher
 
 import android.content.Context
 import android.util.Log
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.data.AppSession
@@ -143,6 +144,9 @@ class SessionEventWatcher(val context: Context) {
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
         val storedActivity = lastStoredData?.let { it.optString("package") to it.optString("classname") }
+        // Without usage access Android returns an empty history, not an error. Checked before
+        // the read, in case access is granted while it runs.
+        val usageAllowed = UsageStatsWatcher.isUsageAllowed(context)
         val batch = sessionParser.parseSessionsAndUnlocksSince(
             startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity
         )
@@ -150,17 +154,22 @@ class SessionEventWatcher(val context: Context) {
         val unlockTimestamps = batch.unlockTimestamps
 
         var eventsSent = 0
+        val storedSessions = mutableListOf<AppSession>()
 
         for (session in sessions) {
             // Insert session as individual event
             val storedData = lastStoredData.takeIf { session.startTime == storedStart }
-            insertSessionAsEvent(session, storedData)
+            if (insertSessionAsEvent(session, storedData)) storedSessions.add(session)
             eventsSent++
         }
         
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
             ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
+        }
+
+        if (batch.readAt != null && usageAllowed && storedSessions.size == sessions.size) {
+            AWPreferences(context).setLastUsageReadAt(batch.readAt)
         }
         
         Log.i(TAG, "Finished processing events, sent $eventsSent session events and ${unlockTimestamps.size} unlock events")
@@ -172,18 +181,19 @@ class SessionEventWatcher(val context: Context) {
     /**
      * Insert a single session as an individual event (not a heartbeat)
      */
-    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null) {
-        val ri = rustInterface() ?: return
+    private fun insertSessionAsEvent(session: AppSession, storedData: JSONObject? = null): Boolean {
+        val ri = rustInterface() ?: return false
         val startInstant = DateTimeUtils.toInstant(java.util.Date(session.startTime))
         val duration = session.durationSeconds
         val data = storedData ?: session.toEventData()
 
         // Use insertEvent method to insert as discrete event
         // This prevents merging behavior and treats each session as a separate event
-        ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
+        val stored = ri.insertEvent(SESSION_BUCKET_ID, startInstant, duration, data)
 
         // Off by default, also in release builds: the system log ends up in bug reports.
         if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "Inserted session event for ${session.appName}: ${SessionUtils.formatDuration(session.durationMs)} (${session.startTime} - ${session.endTime})")
+        return stored
     }
 
     /**

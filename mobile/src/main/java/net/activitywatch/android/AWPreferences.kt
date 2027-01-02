@@ -116,6 +116,15 @@ class AWPreferences(context: Context) {
         sharedPreferences.edit().putBoolean(StagingReset.prefKey(hostname), true).apply()
     }
 
+    // When the phone's app usage was last read into the datastore (epoch millis), or null
+    // if that hasn't happened since this was added. The widget shows it under its totals.
+    fun lastUsageReadAt(): Long? =
+        sharedPreferences.getLong("lastUsageReadAt", 0L).takeIf { it > 0L }
+
+    fun setLastUsageReadAt(epochMillis: Long) {
+        sharedPreferences.edit().putLong("lastUsageReadAt", epochMillis).apply()
+    }
+
     fun hasRequestedNotificationPermission(): Boolean {
         return sharedPreferences.getBoolean("hasRequestedNotificationPermission", false)
     }

@@ -362,11 +362,13 @@ class RustInterface(context: Context? = null) {
      * @param timestamp The exact start time of the event
      * @param duration The precise duration in seconds
      * @param data Event metadata (app name, package, etc.)
+     * @return whether the datastore accepted the event
      */
-    fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject) {
+    fun insertEvent(bucket_id: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
         val event = Event(timestamp, duration, data)
         val msg = heartbeat(bucket_id, event.toString(), 0.0)
         writeFailures.record(bucket_id, msg)
+        return writeErrorOf(msg) == null
     }
 
     /**
