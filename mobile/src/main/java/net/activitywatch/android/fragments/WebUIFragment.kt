@@ -383,6 +383,21 @@ internal fun resolveEmbeddedExportUrl(url: String, baseUrl: String = "$baseURL/"
 }
 
 // The embedded server lives on loopback, so keep those navigations inside the app WebView.
+internal fun sameSpaDocument(currentUrl: String?, targetUrl: String): Boolean {
+    if (currentUrl.isNullOrBlank()) return false
+    return try {
+        val current = URI(currentUrl)
+        val target = URI(targetUrl)
+        val currentPath = current.rawPath.orEmpty().ifEmpty { "/" }
+        val targetPath = target.rawPath.orEmpty().ifEmpty { "/" }
+        current.scheme.equals(target.scheme, ignoreCase = true) &&
+            current.authority.equals(target.authority, ignoreCase = true) &&
+            currentPath == targetPath
+    } catch (_: Exception) {
+        false
+    }
+}
+
 internal fun isEmbeddedActivityWatchUrl(url: String): Boolean {
     val uri = try {
         URI(url)
@@ -493,6 +508,7 @@ class WebUIFragment : Fragment() {
     private var finishedNavigation = -1L
     private var themeSettledNavigation = -1L
     private var themeFailsafeNavigation = -1L
+    private var spaPageReady = false
     private var themeFailsafeExtensionsLeft = 0
     private val themeSettleFailsafe = Runnable { runThemeSettleFailsafe() }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -527,6 +543,7 @@ class WebUIFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        webView?.onResume()
         // Recreating during an async write restores waiting items with no in-flight picker,
         // and an export that finished while the app was in the background waits too. Resume
         // them here; if a picker is still open, inFlight is set. Not in onStart(): the
@@ -535,6 +552,11 @@ class WebUIFragment : Fragment() {
         if (exportQueue.inFlight == null) {
             launchNextExportPicker()
         }
+    }
+
+    override fun onPause() {
+        webView?.onPause()
+        super.onPause()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -565,6 +587,7 @@ class WebUIFragment : Fragment() {
         class MyWebViewClient : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 navigationId++
+                spaPageReady = false
                 view?.visibility = View.INVISIBLE
                 reloadHandler.removeCallbacks(themeSettleFailsafe)
                 reloadPolicy.onPageStarted()
@@ -578,6 +601,7 @@ class WebUIFragment : Fragment() {
                 error: WebResourceError
             ) {
                 val delay = reloadPolicy.onReceivedError(request.isForMainFrame) ?: return
+                spaPageReady = false
                 // The local server may still be starting; retry with backoff.
                 // This used to Thread.sleep() on the main thread and reload
                 // immediately, which turned a slow server start into a tight
@@ -594,6 +618,7 @@ class WebUIFragment : Fragment() {
                 // Error-page finishes still call onPageFinished. Only a
                 // successful load should drop the pending startup retry.
                 if (!reloadPolicy.onPageFinished()) return
+                spaPageReady = url != null && isEmbeddedActivityWatchUrl(url)
                 reloadHandler.removeCallbacks(reloadRunnable)
                 finishedNavigation = navigationId
                 view?.evaluateJavascript(ANDROID_EXPORT_HOOK_JS, null)
@@ -820,14 +845,51 @@ class WebUIFragment : Fragment() {
         webView?.goBack()
     }
 
+    /**
+     * Navigates the live embedded SPA to [url] in-place instead of replacing the fragment
+     * and cold-reloading Chromium + Vue bundles on drawer route switches.
+     */
+    fun navigateToUrl(url: String) {
+        (arguments ?: Bundle().also { arguments = it }).putString(ARG_URL, url)
+        closeWebMenu()
+        val target = webView ?: return
+        reloadHandler.removeCallbacks(reloadRunnable)
+        val targetFragment = runCatching { java.net.URI(url).rawFragment }.getOrNull()
+        if (spaPageReady && !reloadPolicy.currentLoadFailed && targetFragment != null && sameSpaDocument(target.url, url)) {
+            val currentFragment = runCatching { java.net.URI(target.url ?: "").rawFragment }.getOrNull()
+            if (currentFragment == targetFragment) return
+            target.evaluateJavascript(
+                "window.location.hash = ${org.json.JSONObject.quote("#$targetFragment")};",
+                null,
+            )
+            return
+        }
+        if (target.url == url && !reloadPolicy.currentLoadFailed) return
+        target.loadUrl(url)
+    }
+
     override fun onDestroyView() {
         reloadHandler.removeCallbacks(reloadRunnable)
         reloadHandler.removeCallbacks(themeSettleFailsafe)
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        spaPageReady = false
+        val viewToDestroy = webView
         webView = null
         nativeBridgeReply = null
         webMenuState.onPageStarted()
+        if (viewToDestroy != null) {
+            (viewToDestroy.parent as? ViewGroup)?.removeView(viewToDestroy)
+            viewToDestroy.stopLoading()
+            viewToDestroy.removeJavascriptInterface("Android")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(viewToDestroy, NATIVE_BRIDGE_JS_OBJECT)
+            }
+            viewToDestroy.setDownloadListener(null)
+            viewToDestroy.webChromeClient = null
+            viewToDestroy.webViewClient = WebViewClient()
+            viewToDestroy.destroy()
+        }
         super.onDestroyView()
     }
 
