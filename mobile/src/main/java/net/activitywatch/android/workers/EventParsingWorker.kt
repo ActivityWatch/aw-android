@@ -35,7 +35,7 @@ class EventParsingWorker(context: Context, params: WorkerParameters) : Worker(co
                 return Result.retry()
             }
 
-            val watcher = SessionEventWatcher(applicationContext)
+            val watcher = SessionEventWatcher(applicationContext, ri)
             val eventsSent = watcher.processEventsSinceLastUpdate()
             Log.i(TAG, "Successfully processed events: $eventsSent")
             Result.success()

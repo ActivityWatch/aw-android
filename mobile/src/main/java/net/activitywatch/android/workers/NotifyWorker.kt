@@ -274,7 +274,7 @@ internal interface NotifyBackend {
 
 private class RustNotifyBackend(context: Context) : NotifyBackend {
     private val appContext = context.applicationContext
-    private val ri = RustInterface(context)
+    private val ri = RustInterface(appContext)
 
     override fun checkServer() { ri.getBucketsJSON() }
     override fun getSetting(key: String): String = ri.getSetting(key)
@@ -285,7 +285,7 @@ private class RustNotifyBackend(context: Context) : NotifyBackend {
     // processEventsSinceLastUpdate() skips if another ingestion run holds its lock.
     override fun ingestLatestUsage() {
         if (!UsageStatsWatcher.isUsageAllowed(appContext)) return
-        SessionEventWatcher(appContext).processEventsSinceLastUpdate()
+        SessionEventWatcher(appContext, ri).processEventsSinceLastUpdate()
     }
 }
 
