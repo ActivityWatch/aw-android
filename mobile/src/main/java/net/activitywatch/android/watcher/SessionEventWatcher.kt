@@ -166,12 +166,17 @@ class SessionEventWatcher(val context: Context) {
         for (session in sessions) {
             // Insert session as individual event
             val storedData = lastStoredData.takeIf { session.startTime == storedStart }
-            if (insertSessionAsEvent(session, storedData)) storedSessions.add(session)
-            eventsSent++
+            if (insertSessionAsEvent(session, storedData)) {
+                storedSessions.add(session)
+                eventsSent++
+            }
         }
-        // Only discard the previous cursor's context once the new cursor is durable.
-        storedSessions.lastOrNull()?.let {
-            if (ri.commitEvents()) prefs.setAppsBehindSession(it.startTime, it.behind)
+        // Only discard older contexts after a commit, and select the actual stored cursor:
+        // an automatic batch commit may have rolled back previously accepted inserts.
+        if (storedSessions.isNotEmpty() && ri.commitEvents()) {
+            getLastEvent(SESSION_BUCKET_ID)?.let(::eventStart)?.toEpochMilli()?.let { durableStart ->
+                prefs.setAppsBehindSession(durableStart, prefs.appsBehindSession(durableStart))
+            }
         }
         
         for (timestamp in unlockTimestamps) {

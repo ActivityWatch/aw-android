@@ -45,6 +45,7 @@ class SplitScreenAcrossReadsTest {
         Datastore.failWrites = false
         Datastore.failCommits = false
         Datastore.throwOnPackage = null
+        Datastore.rollbackAfterPackage = null
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
             context.packageName, AppOpsManager.MODE_ALLOWED)
@@ -59,13 +60,13 @@ class SplitScreenAcrossReadsTest {
     }
 
     /** A new watcher each time: Android may have ended the app's process in between. */
-    private fun readUsageAt(minute: Long) {
+    private fun readUsageAt(minute: Long): Int {
         SystemClock.setCurrentTimeMillis(start + minute * 60_000L)
         val watcher = SessionEventWatcher(context)
         val init = OffThreadInit("test-datastore", "test", isMainThread = { false }) { RustInterface(context) }
         watcher.javaClass.getDeclaredField("rust\$delegate").apply { isAccessible = true }
             .set(watcher, lazyOf(init))
-        watcher.processEventsSinceLastUpdate()
+        return watcher.processEventsSinceLastUpdate()
     }
 
     @Test
@@ -87,7 +88,7 @@ class SplitScreenAcrossReadsTest {
         readUsageAt(8)
         happened(UsageEvents.Event.ACTIVITY_PAUSED, 10, "chat")
         Datastore.failWrites = true
-        readUsageAt(30)
+        assertEquals(0, readUsageAt(30))
         Datastore.failWrites = false
         readUsageAt(60)
 
@@ -135,6 +136,25 @@ class SplitScreenAcrossReadsTest {
             "notes" to 5L, "chat" to 5L, "video" to 30L)
     }
 
+    @Test
+    fun automaticCommitRollbackBeforeTheForcedCommitKeepsTheActualCursorContext() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 10, "notes")
+        // The worker acknowledges the insert before its automatic batch commit. That
+        // commit can fail before the later forced commit succeeds in a new transaction.
+        Datastore.rollbackAfterPackage = "notes"
+        readUsageAt(15)
+        Datastore.rollbackAfterPackage = null
+        Datastore.restart()
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 20, "notes")
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 25, "chat")
+        readUsageAt(60)
+
+        assertStored("video" to 5L, "chat" to 5L, "notes" to 10L, "chat" to 5L, "video" to 35L)
+    }
+
     private fun assertStored(vararg appMinutes: Pair<String, Long>) {
         assertEquals(
             appMinutes.toList(),
@@ -152,6 +172,7 @@ class SplitScreenAcrossReadsTest {
             var failWrites = false
             var failCommits = false
             var throwOnPackage: String? = null
+            var rollbackAfterPackage: String? = null
 
             fun commit() {
                 durableSessions.clear()
@@ -171,7 +192,7 @@ class SplitScreenAcrossReadsTest {
         fun setSetting(key: String, value: String): String {
             if (failCommits) return """{"error":"commit failed"}"""
             commit()
-            return "null"
+            return "ok"
         }
 
         @Implementation
@@ -192,6 +213,7 @@ class SplitScreenAcrossReadsTest {
             val before = sessions["$timestamp"]?.getDouble("duration") ?: 0.0
             sessions["$timestamp"] = JSONObject().put("timestamp", "$timestamp")
                 .put("duration", maxOf(before, duration)).put("data", data)
+            if (data.optString("package") == rollbackAfterPackage) restart()
             return true
         }
     }
