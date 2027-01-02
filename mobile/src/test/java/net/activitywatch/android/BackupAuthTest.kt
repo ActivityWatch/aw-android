@@ -85,6 +85,27 @@ class BackupAuthTest {
         }
     }
 
+    // The sync folder is a copy of the database under the old device_id, so a restored phone
+    // would pull it as another device and show every event twice (aw-android#542).
+    @Test
+    fun backupRulesExcludeTheSyncFolderFromEveryTransport() {
+        val sections = setOf("full-backup-content", "cloud-backup", "device-transfer")
+        val excluded = mutableSetOf<Pair<String, String>>()
+        for (resource in listOf(R.xml.backup_rules, R.xml.data_extraction_rules)) {
+            var section = ""
+            context.resources.getXml(resource).use { parser ->
+                while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType != org.xmlpull.v1.XmlPullParser.START_TAG) continue
+                    if (parser.name in sections) section = parser.name
+                    if (parser.name == "exclude" && parser.getAttributeValue(null, "path") == "sync") {
+                        excluded.add(section to parser.getAttributeValue(null, "domain"))
+                    }
+                }
+            }
+        }
+        assertEquals(sections.flatMap { listOf(it to "external", it to "file") }.toSet(), excluded)
+    }
+
     @Test
     fun absentConfigRegeneratesAKeyWhenRestoredAuthIsEnabled() {
         val key = ensureDashboardApiKey(context)

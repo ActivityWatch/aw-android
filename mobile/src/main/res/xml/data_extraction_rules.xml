@@ -4,6 +4,10 @@
         <!-- Exclude device-bound sync identity so a backup restored onto a new phone
              generates its own device_id instead of colliding with the old device's sync.db. -->
         <exclude domain="file" path="device_id" />
+        <!-- The sync folder holds a copy of the database under the old device_id. Restored,
+             it would be imported as another device's history. "file" is the fallback folder. -->
+        <exclude domain="external" path="sync" />
+        <exclude domain="file" path="sync" />
         <exclude domain="file" path="config.toml" />
         <exclude domain="file" path="config.toml.tmp" />
         <!-- WebView's profile is under the app data root, not filesDir. -->
@@ -11,6 +15,8 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="device_id" />
+        <exclude domain="external" path="sync" />
+        <exclude domain="file" path="sync" />
         <exclude domain="file" path="config.toml" />
         <exclude domain="file" path="config.toml.tmp" />
         <exclude domain="root" path="app_webview" />
