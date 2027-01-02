@@ -97,9 +97,10 @@ class AWPreferences(context: Context) {
         return lines.drop(1).associate { it.substringBefore("/") to it.substringAfter("/") }
     }
 
+    // commit(), not apply(): Android may end the process right after a background read.
     fun setAppsBehindSession(sessionStart: Long, apps: Map<String, String>) {
         val value = (listOf("$sessionStart") + apps.map { "${it.key}/${it.value}" }).joinToString("\n")
-        sharedPreferences.edit().putString("appsBehindSession", value).apply()
+        sharedPreferences.edit().putString("appsBehindSession", value).commit()
     }
 
     fun hasMigratedNotifyOptIn(): Boolean {
