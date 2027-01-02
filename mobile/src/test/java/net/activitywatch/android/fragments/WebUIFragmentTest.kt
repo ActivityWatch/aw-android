@@ -28,6 +28,33 @@ class WebUIFragmentTest {
     }
 
     @Test
+    fun `an accepted file extension opens the picker for every file`() {
+        // What category import asks for. Android 9 reports .json files as octet-stream.
+        assertEquals(
+            listOf("*/*"),
+            resolvedFileChooserMimeTypes(arrayOf(".json", "application/json")),
+        )
+        assertEquals(listOf("*/*"), resolvedFileChooserMimeTypes(arrayOf("application/json", " .json")))
+    }
+
+    @Test
+    fun `a new export removes files that an earlier one left behind`() {
+        val cacheDir = java.nio.file.Files.createTempDirectory("aw-export").toFile()
+        try {
+            val abandoned = persistExportPayload(cacheDir, "old")
+            abandoned.setLastModified(System.currentTimeMillis() - EXPORT_MAX_AGE_MS - 60_000)
+            val waiting = persistExportPayload(cacheDir, "waiting")
+
+            persistExportPayload(cacheDir, "new")
+
+            assertFalse(abandoned.exists())
+            assertTrue(waiting.exists())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `treats local embedded server hosts as internal`() {
         // http variants
         assertTrue(isEmbeddedActivityWatchUrl("http://127.0.0.1:5600/#/settings/"))
@@ -332,7 +359,7 @@ class WebUIFragmentTest {
         val sharedRoot = File(cache, SHARED_EXPORTS_DIR)
         val old = File(sharedRoot, "old").apply { mkdirs() }
         File(old, "stale.json").writeText("stale")
-        val now = old.lastModified() + SHARED_EXPORT_MAX_AGE_MS + 1
+        val now = old.lastModified() + EXPORT_MAX_AGE_MS + 1
 
         moveExportForSharing(sharedRoot, cachedExport(cache, "fresh.json", "fresh"), now)
 
