@@ -122,8 +122,8 @@ class BackgroundService : Service() {
         // (server start, event parsing, notify scheduling) before honouring the toggle.
         if (intent?.action == ACTION_SYNC_ENABLED_CHANGED && isFullyStarted) {
             val enabled = AWPreferences(this).isSyncEnabled()
-            Log.i(TAG, "Sync enabled changed to $enabled; ${if (enabled) "starting" else "stopping"} scheduler")
-            if (enabled) syncScheduler.start() else syncScheduler.stop()
+            Log.i(TAG, "Sync enabled changed to $enabled; ${if (enabled) "starting" else "disabling"} scheduler")
+            if (enabled) syncScheduler.start() else syncScheduler.disable()
             return BACKGROUND_SERVICE_RESTART_MODE
         }
 
@@ -215,6 +215,7 @@ class BackgroundService : Service() {
         if (prefs.isSyncEnabled()) {
             syncScheduler.start()
         } else {
+            syncScheduler.disable()
             Log.i(TAG, "Sync is disabled (default). Enable it in settings to start syncing.")
         }
 

@@ -2,8 +2,6 @@ package net.activitywatch.android
 
 import android.content.Context
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.provider.DocumentsContract
 import android.system.Os
 import android.util.Log
@@ -397,7 +395,6 @@ class SyncInterface(context: Context) {
     ) {
         val executor = Executors.newSingleThreadExecutor()
         activeExecutor = executor
-        val handler = Handler(Looper.getMainLooper())
 
         // cancel() can land before activeExecutor was published or between publishing it
         // and submitting the task. In either case avoid running a cancelled sync and make
@@ -405,7 +402,7 @@ class SyncInterface(context: Context) {
         if (cancelRequested) {
             executor.shutdownNow()
             Log.i(TAG, "$operation cancelled before submission")
-            handler.post { callback(false, "sync cancelled") }
+            callback(false, "sync cancelled")
             return
         }
 
@@ -425,7 +422,7 @@ class SyncInterface(context: Context) {
                 fun cancelledBefore(step: String): Boolean {
                     if (!cancelRequested) return false
                     Log.i(TAG, "$operation cancelled before $step")
-                    handler.post { callback(false, "sync cancelled") }
+                    callback(false, "sync cancelled")
                     return true
                 }
                 try {
@@ -460,7 +457,7 @@ class SyncInterface(context: Context) {
                         mirrorSyncFilesToSafDir()
                     }
                     persistSyncStatus(status)
-                    handler.post { callback(success, message) }
+                    callback(success, message)
                 } catch (t: Throwable) {
                     val native = nativeStatus
                     val status = if (native != null && native.success) {
@@ -481,17 +478,15 @@ class SyncInterface(context: Context) {
                         )
                     }
                     persistSyncStatus(status)
-                    handler.post {
-                        Log.e(TAG, "$operation failed", t)
-                        callback(false, status.error ?: "sync failed")
-                    }
+                    Log.e(TAG, "$operation failed", t)
+                    callback(false, status.error ?: "sync failed")
                 } finally {
                     executor.shutdown()
                 }
             }
         } catch (e: RejectedExecutionException) {
             Log.i(TAG, "$operation cancelled before it started")
-            handler.post { callback(false, "sync cancelled") }
+            callback(false, "sync cancelled")
         }
     }
 

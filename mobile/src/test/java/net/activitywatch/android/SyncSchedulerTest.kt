@@ -3,13 +3,19 @@ package net.activitywatch.android
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
+import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import net.activitywatch.android.workers.SyncWorker
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -173,6 +179,167 @@ class SyncSchedulerTest {
         scheduler.stop()
     }
 
+    @Test
+    fun disablingSyncCancelsWakeupAlarmUnlikeServiceStop() = runBlocking {
+        val init = InitAttempt().also { it.proceed.countDown() }
+        ControlledSyncInterface.enqueue(init)
+
+        val scheduler = SyncScheduler(context)
+        scheduler.start()
+        requireNotNull(readInitJob(scheduler)).join()
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        assertNotNull(shadowOf(alarmManager).peekNextScheduledAlarm())
+        assertTrue(AWPreferences(context).getSchedulerNextRunAt() > 0L)
+
+        // Ordinary service stop (e.g. BackgroundService.onDestroy) keeps the fallback alarm alive.
+        scheduler.stop()
+        assertNotNull(
+            "Service teardown must leave the fallback alarm armed",
+            shadowOf(alarmManager).peekNextScheduledAlarm(),
+        )
+
+        // Explicit user disable must disarm the 15-minute wakeup alarm and clear next-run timestamp.
+        scheduler.disable()
+        assertNull(
+            "Disabling sync must cancel the 15-minute ELAPSED_REALTIME_WAKEUP alarm",
+            shadowOf(alarmManager).peekNextScheduledAlarm(),
+        )
+        assertEquals(0L, AWPreferences(context).getSchedulerNextRunAt())
+    }
+
+    @Test
+    fun backgroundServiceSyncDisableToggleCancelsArmedWakeupAlarm() = runBlocking {
+        val init = InitAttempt().also { it.proceed.countDown() }
+        ControlledSyncInterface.enqueue(init)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val prefs = AWPreferences(context)
+
+        // Arm the alarm first as an enabled scheduler would.
+        val armedScheduler = SyncScheduler(context)
+        armedScheduler.start()
+        requireNotNull(readInitJob(armedScheduler)).join()
+        assertNotNull(shadowOf(alarmManager).peekNextScheduledAlarm())
+
+        val service = org.robolectric.Robolectric.buildService(BackgroundService::class.java).get()
+        BackgroundService::class.java.getDeclaredField("rustInterface")
+            .apply { isAccessible = true }
+            .set(service, OffThreadInit("test-rust", "test") { throw RuntimeException("unused") })
+        BackgroundService::class.java.getDeclaredField("syncScheduler")
+            .apply { isAccessible = true }
+            .set(service, armedScheduler)
+        BackgroundService::class.java.getDeclaredField("isFullyStarted")
+            .apply { isAccessible = true }
+            .set(service, true)
+
+        prefs.setSyncEnabled(false)
+        service.onStartCommand(
+            Intent(context, BackgroundService::class.java).apply {
+                action = BackgroundService.ACTION_SYNC_ENABLED_CHANGED
+            },
+            0,
+            1,
+        )
+
+        assertNull(
+            "ACTION_SYNC_ENABLED_CHANGED with sync=false must cancel the armed wakeup alarm",
+            shadowOf(alarmManager).peekNextScheduledAlarm(),
+        )
+        assertEquals(0L, prefs.getSchedulerNextRunAt())
+    }
+
+    @Test
+    fun syncWorkerRunsOffMainThreadAndCompletesWithoutMainLooper() = runBlocking {
+        val prefs = AWPreferences(context)
+        prefs.setSyncEnabled(true)
+        prefs.setHandlerPassAt(0L)
+        ControlledSyncInterface.enqueue(InitAttempt().also { it.proceed.countDown() })
+
+        val worker = TestListenableWorkerBuilder<SyncWorker>(context).build()
+        val result = worker.doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertFalse(
+            "SyncWorker must construct SyncInterface off the main thread",
+            ControlledSyncInterface.constructedOnMainThread.get(),
+        )
+    }
+
+    @Test
+    fun syncInterfaceCompletionDoesNotWaitOnPausedMainLooper() {
+        DatastoreStartup.start(context)
+        ControlledSyncInterface.enqueue(InitAttempt().also { it.proceed.countDown() })
+        val si = SyncInterface(context)
+        SyncInterface::class.java.getDeclaredField("appContext").apply { isAccessible = true }.set(si, context)
+        SyncInterface::class.java.getDeclaredField("legacyFoldersMigrated").apply { isAccessible = true }.set(si, true)
+
+        val portField = ServerPort::class.java.getDeclaredField("value").apply { isAccessible = true }
+        val originalPort = portField.getInt(ServerPort)
+        val originalStarted = RustInterface.serverStarted
+        val serverSocket = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    socket.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = it.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".toByteArray())
+                        out.flush()
+                    }
+                }
+            } catch (_: java.io.IOException) {
+            }
+        }.apply { isDaemon = true; start() }
+
+        val completed = CountDownLatch(1)
+        val syncFnRan = java.util.concurrent.atomic.AtomicBoolean(false)
+        val callbackSuccess = java.util.concurrent.atomic.AtomicReference<Boolean?>()
+        val callbackMessage = java.util.concurrent.atomic.AtomicReference<String?>()
+        try {
+            portField.setInt(ServerPort, serverSocket.localPort)
+            RustInterface.serverStarted = true
+
+            val performSyncAsync = SyncInterface::class.java.getDeclaredMethod(
+                "performSyncAsync",
+                String::class.java,
+                Function2::class.java,
+                Boolean::class.javaPrimitiveType,
+                Function0::class.java,
+            ).apply { isAccessible = true }
+
+            performSyncAsync.invoke(
+                si,
+                "Test Sync",
+                { success: Boolean, msg: String ->
+                    callbackSuccess.set(success)
+                    callbackMessage.set(msg)
+                    completed.countDown()
+                },
+                false,
+                {
+                    syncFnRan.set(true)
+                    """{"success":true,"message":"ok"}"""
+                },
+            )
+            assertTrue(
+                "Sync completion callback must run without bouncing through Looper.getMainLooper()",
+                completed.await(5, TimeUnit.SECONDS),
+            )
+            assertTrue("syncFn must run when server is ready", syncFnRan.get())
+            assertEquals("Expected successful callback, got: ${callbackMessage.get()}", true, callbackSuccess.get())
+        } finally {
+            RustInterface.serverStarted = originalStarted
+            portField.setInt(ServerPort, originalPort)
+            serverSocket.close()
+            serverThread.join(1000)
+        }
+    }
+
     private fun readInitJob(scheduler: SyncScheduler): Job? =
         SyncScheduler::class.java.getDeclaredField("initJob")
             .apply { isAccessible = true }
@@ -193,6 +360,7 @@ class SyncSchedulerTest {
         companion object {
             private val queue = ConcurrentLinkedQueue<InitAttempt>()
             private val all = ConcurrentLinkedQueue<InitAttempt>()
+            val constructedOnMainThread = AtomicBoolean(false)
 
             fun enqueue(attempt: InitAttempt) {
                 queue.add(attempt)
@@ -207,11 +375,13 @@ class SyncSchedulerTest {
                 releaseAll()
                 queue.clear()
                 all.clear()
+                constructedOnMainThread.set(false)
             }
         }
 
         @Implementation
         fun __constructor__(context: Context) {
+            constructedOnMainThread.set(Looper.myLooper() == Looper.getMainLooper())
             val current = queue.poll() ?: InitAttempt().also { it.proceed.countDown() }
             attempt = current
             current.entered.countDown()
@@ -221,6 +391,12 @@ class SyncSchedulerTest {
 
         @Implementation
         fun syncBothAsync(callback: (Boolean, String) -> Unit) {
+            attempt?.syncCalls?.incrementAndGet()
+            callback(true, "ok")
+        }
+
+        @Implementation
+        fun syncBothAndMirrorAsync(callback: (Boolean, String) -> Unit) {
             attempt?.syncCalls?.incrementAndGet()
             callback(true, "ok")
         }
