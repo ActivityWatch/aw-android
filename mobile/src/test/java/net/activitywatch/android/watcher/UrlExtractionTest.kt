@@ -87,4 +87,47 @@ class UrlExtractionTest {
         assertEquals("example.com", stripProtocol("https://example.com"))
         assertEquals("example.com", stripProtocol("example.com"))
     }
+    @Test
+    fun `own dashboard address is stored without its token in every form a browser shows`() {
+        val cases = mapOf(
+            "localhost:5600/?token=KEY" to "localhost:5600/",
+            "127.0.0.1:5600/?token=KEY" to "127.0.0.1:5600/",
+            "[::1]:5600/?token=KEY" to "[::1]:5600/",
+            "LOCALHOST:5600/?token=KEY" to "LOCALHOST:5600/",
+            "127.0.0.1:5600?token=KEY" to "127.0.0.1:5600",
+            "127.0.0.1:5600/?token=KEY#/activity/unknown/" to "127.0.0.1:5600/#/activity/unknown/",
+            "127.0.0.1:5600/?a=1&token=KEY" to "127.0.0.1:5600/?a=1",
+            "127.0.0.1:5600/?token=KEY&a=1" to "127.0.0.1:5600/?a=1",
+            "127.0.0.1:5600/?a=1&token=KEY&b=2#/x" to "127.0.0.1:5600/?a=1&b=2#/x",
+            "127.0.0.1:5600/?token=secret%2B+%2F%3F%3D%26#/x" to "127.0.0.1:5600/#/x",
+            "127.0.0.1:5600/?token=SEC" to "127.0.0.1:5600/", // key cut off at the end
+            "127.0.0.1:5600/?token=" to "127.0.0.1:5600/",
+            "127.0.0.1:5600/?token" to "127.0.0.1:5600/",
+            "127.0.0.1:5600/#/activity/?token=KEY" to "127.0.0.1:5600/#/activity/?token=KEY", // fragment is not a query
+        )
+        for ((shown, stored) in cases) {
+            assertEquals(shown, stored, withoutOwnDashboardToken(stripProtocol("http://$shown"), 5600))
+            assertEquals(shown, stored, withoutOwnDashboardToken(stripProtocol(shown), 5600))
+        }
+    }
+
+    @Test
+    fun `addresses that are not the own dashboard keep their token parameter`() {
+        for (url in listOf(
+            "example.com/?token=KEY",
+            "localhost:8080/?token=KEY",
+            "127.0.0.1:56001/?token=KEY",
+            "localhost:5600.example.com/?token=KEY",
+            "evil.com/localhost:5600/?token=KEY",
+            "127.0.0.1:5600/?mytoken=1&token2=2",
+        )) {
+            assertEquals(url, withoutOwnDashboardToken(url, 5600))
+        }
+    }
+
+    @Test
+    fun `own dashboard on another profile's port is recognised by that port`() {
+        assertEquals("localhost:11600/", withoutOwnDashboardToken("localhost:11600/?token=KEY", 11600))
+        assertEquals("localhost:5600/?token=KEY", withoutOwnDashboardToken("localhost:5600/?token=KEY", 11600))
+    }
 }

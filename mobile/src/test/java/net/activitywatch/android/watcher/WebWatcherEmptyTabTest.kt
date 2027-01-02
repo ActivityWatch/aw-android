@@ -80,4 +80,19 @@ class WebWatcherEmptyTabTest {
 
         assertEquals("example.org", tracker.handleUrl(null, null)?.url)
     }
+
+    // "Open in browser" opens buildDashboardUrl(...), and Chrome shows it without http://.
+    @Test
+    fun `the dashboard's own address is stored without its key`() {
+        val opened = net.activitywatch.android.buildDashboardUrl(
+            "http://127.0.0.1:${net.activitywatch.android.ServerPort.value}/#/activity/unknown/",
+            "secret-key",
+        )
+        addressBar(opened.removePrefix("http://"))
+
+        assertEquals(
+            "127.0.0.1:${net.activitywatch.android.ServerPort.value}/#/activity/unknown/",
+            tracker.handleUrl(null, null)?.url,
+        )
+    }
 }

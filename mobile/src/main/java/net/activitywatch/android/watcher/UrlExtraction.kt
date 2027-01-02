@@ -20,6 +20,26 @@ internal val stripProtocol: (String) -> String = { url ->
     url.removePrefix("http://").removePrefix("https://")
 }
 
+// The app's own dashboard is opened as "localhost:PORT/?token=KEY" (and the settings page tells people
+// to type that address), so the key would be stored as a visited address. Addresses of the own
+// dashboard are stored without the token parameter. Other hosts, other ports and other parameters
+// are left as they are: they are not ours to change. Expects the scheme already removed.
+internal fun withoutOwnDashboardToken(url: String, ownPort: Int): String {
+    val authority = Regex("""^(?:localhost|127\.0\.0\.1|\[::1\]):$ownPort(?=[/?#]|$)""", RegexOption.IGNORE_CASE)
+        .find(url)?.value ?: return url
+    val rest = url.substring(authority.length)
+    val fragmentAt = rest.indexOf('#').let { if (it < 0) rest.length else it }
+    val beforeFragment = rest.substring(0, fragmentAt)
+    val fragment = rest.substring(fragmentAt)
+    val queryAt = beforeFragment.indexOf('?')
+    if (queryAt < 0) return url
+    val path = beforeFragment.substring(0, queryAt)
+    val kept = beforeFragment.substring(queryAt + 1).split('&')
+        .filter { it.isNotEmpty() && it.substringBefore('=') != "token" }
+    val query = if (kept.isEmpty()) "" else "?" + kept.joinToString("&")
+    return authority + path + query + fragment
+}
+
 // Pure post-processing of text read off an accessibility node: blank text (e.g. a
 // momentarily-cleared address bar) is treated as "no url", not as a real value.
 internal fun processExtractedText(rawText: String?): String? =
