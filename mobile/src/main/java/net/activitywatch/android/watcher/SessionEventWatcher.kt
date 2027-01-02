@@ -144,6 +144,9 @@ class SessionEventWatcher(val context: Context) {
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
         val storedActivity = lastStoredData?.let { it.optString("package") to it.optString("classname") }
+        // Without usage access Android returns an empty history, not an error. Checked before
+        // the read, in case access is granted while it runs.
+        val usageAllowed = UsageStatsWatcher.isUsageAllowed(context)
         val batch = sessionParser.parseSessionsAndUnlocksSince(
             startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity
         )
@@ -164,8 +167,7 @@ class SessionEventWatcher(val context: Context) {
             ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
         }
 
-        // Without usage access Android returns an empty history, not an error.
-        if (batch.readAt != null && UsageStatsWatcher.isUsageAllowed(context)) {
+        if (batch.readAt != null && usageAllowed) {
             AWPreferences(context).setLastUsageReadAt(batch.readAt)
         }
         
