@@ -1,17 +1,32 @@
 package net.activitywatch.android.watcher
 
-// Firefox (Compose toolbar): URL is in content-desc of ADDRESSBAR_URL_BOX as
-// " {url}. Search or enter address". Greedy so we split at the LAST ". " (URLs can
-// themselves contain ". "), and we don't assume the hint text starts with an ASCII
-// capital letter since it's localized and may start with a non-Latin character.
-private val FIREFOX_SUFFIX_PATTERN = Regex("""^\s*(.+)\.\s+\S""")
+// Firefox (Compose toolbar) describes ADDRESSBAR_URL_BOX as "{title} {address}. {hint}", or as
+// only the hint when no page is open. The title is empty except in a custom tab (a link opened
+// from another app), so the description of a normal tab starts with the space. Split at the last
+// ". ", because titles and addresses can contain one. The hint is translated, so don't match it.
+private val FIREFOX_HINT_SEPARATOR = Regex("""\.\s+(?=\S)""")
+private val WHITESPACE = Regex("""\s+""")
 
 // Pure parsing logic, unit-testable (mobile/src/test) without any Android/Accessibility
-// framework dependency.
-internal fun parseFirefoxAddressBarContentDescription(contentDescription: String?): String? =
-    contentDescription
-        ?.let { FIREFOX_SUFFIX_PATTERN.find(it)?.groupValues?.get(1) }
-        ?.takeIf { it.isNotBlank() && !it.equals("Search or enter address", ignoreCase = true) }
+// framework dependency. Returns null only if there is no address bar, and NO_PAGE if it shows
+// no address: an empty tab, or a results page, where Firefox shows the search words instead.
+internal fun parseFirefoxAddressBarContentDescription(contentDescription: String?): String? {
+    if (contentDescription == null) return null
+    val separator = FIREFOX_HINT_SEPARATOR.findAll(contentDescription).lastOrNull() ?: return NO_PAGE
+    val page = contentDescription.substring(0, separator.range.first)
+    val inCustomTab = page.firstOrNull()?.isWhitespace() == false
+    // A custom tab shows only the host, so the address is the last word.
+    val address = if (inCustomTab) page.split(WHITESPACE).last() else page.trim()
+    return if (looksLikeAddress(address)) address else NO_PAGE
+}
+
+// Tells an address from search words. A single word such as "pizza" counts as a search, so a
+// local host name without a dot or port is not recorded, apart from localhost.
+private fun looksLikeAddress(text: String): Boolean {
+    val host = text.takeWhile { it !in "/?#" }
+    return host.none { it.isWhitespace() } &&
+        (host.any { it == '.' || it == ':' } || host.equals("localhost", ignoreCase = true))
+}
 
 // Strips the URI scheme so the same page is represented identically regardless of which
 // browser/UI-variant's view happened to include it (e.g. Samsung Internet's regular vs.

@@ -13,9 +13,11 @@ class UrlExtractionTest {
     }
 
     @Test
-    fun `returns null for empty address bar placeholder`() {
-        val cd = ". Search or enter address"
-        assertNull(parseFirefoxAddressBarContentDescription(cd))
+    fun `reads an address bar without a page as no page`() {
+        // "Search" is the home screen of Firefox 162.
+        for (cd in listOf("Search", "Search or enter address", ". Search or enter address", " . Search or enter address")) {
+            assertEquals(cd, NO_PAGE, parseFirefoxAddressBarContentDescription(cd))
+        }
     }
 
     @Test
@@ -24,8 +26,29 @@ class UrlExtractionTest {
     }
 
     @Test
-    fun `returns null when content description has no separator at all`() {
-        assertNull(parseFirefoxAddressBarContentDescription("Search or enter address"))
+    fun `takes only the address from a custom tab, not the page title`() {
+        // Both as read from Firefox 162.
+        assertEquals("example.com",
+            parseFirefoxAddressBarContentDescription("Example Domain example.com. Search or enter address"))
+        assertEquals("en.wikipedia.org",
+            parseFirefoxAddressBarContentDescription("Dr. Strangelove - Wikipedia en.wikipedia.org. Search or enter address"))
+        assertEquals("b.example",
+            parseFirefoxAddressBarContentDescription("Two\nlines b.example. Search or enter address"))
+    }
+
+    @Test
+    fun `does not record search words as an address`() {
+        // The first as read from Firefox 162.
+        for (words in listOf("pizza near me", "pizza", "tcp/ip", "what is 3/4", "a.example or b.example", "Dr. Strangelove")) {
+            assertEquals(words, NO_PAGE, parseFirefoxAddressBarContentDescription(" $words. Search or enter address"))
+        }
+    }
+
+    @Test
+    fun `keeps local addresses`() {
+        for (address in listOf("localhost", "localhost/a", "nas:8080/a", "192.168.1.1", "[::1]:5600", "http://nas/a b")) {
+            assertEquals(address, parseFirefoxAddressBarContentDescription(" $address. Search or enter address"))
+        }
     }
 
     @Test
@@ -46,7 +69,7 @@ class UrlExtractionTest {
 
     @Test
     fun `rejects a bare placeholder that parses as the hint text itself`() {
-        assertNull(parseFirefoxAddressBarContentDescription("Search or enter address. Search or enter address"))
+        assertEquals(NO_PAGE, parseFirefoxAddressBarContentDescription("Search or enter address. Search or enter address"))
     }
 
     @Test
