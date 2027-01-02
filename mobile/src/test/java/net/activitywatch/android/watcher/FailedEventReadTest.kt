@@ -45,6 +45,7 @@ class FailedEventReadTest {
         Datastore.failedBucket = null
         Datastore.stored = "[]"
         Datastore.inserted = 0
+        Datastore.failWrites = false
         Datastore.reads.clear()
         UsageSource.queries = 0
         setUsageAccess(AppOpsManager.MODE_ALLOWED)
@@ -120,6 +121,14 @@ class FailedEventReadTest {
         assertEquals("no usage access", 1_000L, prefs.lastUsageReadAt())
 
         setUsageAccess(AppOpsManager.MODE_ALLOWED)
+        val usage = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        shadowOf(usage).addEvent("video", System.currentTimeMillis() - 60_000L, UsageEvents.Event.ACTIVITY_RESUMED)
+        Datastore.failWrites = true
+        watcher.processEventsSinceLastUpdate()
+        assertEquals("failed write", 1, Datastore.inserted)
+        assertEquals("failed write", 1_000L, prefs.lastUsageReadAt())
+
+        Datastore.failWrites = false
         val before = System.currentTimeMillis()
         watcher.processEventsSinceLastUpdate()
         assertTrue(prefs.lastUsageReadAt()!! in before..System.currentTimeMillis())
@@ -211,6 +220,7 @@ class FailedEventReadTest {
             var failedBucket: String? = null
             var stored = "[]"
             var inserted = 0
+            var failWrites = false
             val reads = mutableListOf<String>()
         }
 
@@ -232,8 +242,9 @@ class FailedEventReadTest {
         }
 
         @Implementation
-        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject) {
+        fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
             inserted++
+            return !failWrites
         }
     }
 }
