@@ -11,4 +11,43 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Shown instead of the dashboard while the app may not open a socket (GrapheneOS). -->
+    <ScrollView
+        android:id="@+id/networkDeniedNotice"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:id="@+id/networkDeniedTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="@string/network_denied_title"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/networkDeniedText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginVertical="16dp"
+                android:text="@string/network_denied_text"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/btnNetworkDeniedSettings"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/network_denied_settings" />
+        </LinearLayout>
+    </ScrollView>
+
 </FrameLayout>

@@ -47,6 +47,9 @@
     <!-- Auth strings -->
     <string name="no_browser_found">No browser app available to open this URL</string>
     <string name="settings_screen_unavailable">This settings screen is not available on this device. Open Settings manually to grant the permission.</string>
+    <string name="network_denied_title">ActivityWatch needs the Network permission</string>
+    <string name="network_denied_text">ActivityWatch shows your activity on a web page that it serves inside your phone. This counts as network access, although the page never leaves the phone.\n\nOpen the app settings, tap Permissions, then Network, and allow it. Then come back here.</string>
+    <string name="network_denied_settings">Open app settings</string>
     <string name="export_saved">Saved %1$s</string>
     <string name="export_save_failed">Could not save export</string>
     <string name="pause_live_collection">Pause web and media logging</string>

@@ -64,6 +64,9 @@ internal fun probeServerPort(
         PortProbe.SOCKET_DENIED
     }
 
+/** Whether the app may not open any socket, not even on localhost. A variable for the tests. */
+internal var isNetworkDenied: () -> Boolean = { probeServerPort(0) == PortProbe.SOCKET_DENIED }
+
 /**
  * The error in the response to a datastore write, or null if the write succeeded.
  *
