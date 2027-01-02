@@ -295,8 +295,9 @@ internal class ExportSaveQueue {
 }
 
 /**
- * Finished exports whose page was replaced while they were being prepared. The page on screen
- * takes them, or the next one to resume (aw-android#550). Main thread only.
+ * Finished exports whose page was replaced, or had already saved its state, while they were
+ * being prepared. The page on screen takes them, or the next one to resume (aw-android#550).
+ * Main thread only.
  */
 internal object OrphanedExports {
     private val waiting = ArrayDeque<PendingExport>()
@@ -354,14 +355,15 @@ internal fun persistExportPayload(cacheDir: File, content: String): File {
 
 internal const val SHARED_EXPORTS_DIR = "shared-exports"
 
-// Shared copies are only needed until the receiving app has read them.
-internal const val SHARED_EXPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+// Shared copies are only needed until the receiving app has read them, and an export still
+// waiting for its save picker after this long was left behind by a killed process.
+internal const val EXPORT_MAX_AGE_MS = 24 * 60 * 60 * 1000L
 
 /**
  * Moves [pending]'s cache file to `<sharedRoot>/<unique>/<filename>` so it can be shared
  * under its real name, and returns it (null if the move failed). Each share gets its own
  * directory so exports with the same filename never overwrite each other. Directories
- * older than [SHARED_EXPORT_MAX_AGE_MS] are removed first.
+ * older than [EXPORT_MAX_AGE_MS] are removed first.
  */
 internal fun moveExportForSharing(
     sharedRoot: File,
@@ -369,7 +371,7 @@ internal fun moveExportForSharing(
     now: Long = System.currentTimeMillis(),
 ): File? {
     sharedRoot.listFiles()?.forEach { dir ->
-        if (now - dir.lastModified() > SHARED_EXPORT_MAX_AGE_MS) dir.deleteRecursively()
+        if (now - dir.lastModified() > EXPORT_MAX_AGE_MS) dir.deleteRecursively()
     }
     val dir = File(sharedRoot, java.util.UUID.randomUUID().toString())
     if (!dir.mkdirs()) return null
@@ -379,6 +381,8 @@ internal fun moveExportForSharing(
 
 internal fun persistExportStream(cacheDir: File, input: java.io.InputStream): File {
     val dir = File(cacheDir, "exports").apply { mkdirs() }
+    val now = System.currentTimeMillis()
+    dir.listFiles()?.forEach { if (now - it.lastModified() > EXPORT_MAX_AGE_MS) it.delete() }
     val file = File(dir, "${java.util.UUID.randomUUID()}.export")
     try {
         file.outputStream().use { output -> input.copyTo(output) }
@@ -979,7 +983,8 @@ class WebUIFragment : Fragment() {
 
     private fun enqueuePending(pending: PendingExport) {
         postToUi {
-            if (isAdded) {
+            // After the state is saved, this queue is lost if the activity is recreated.
+            if (isAdded && !isStateSaved) {
                 exportQueue.enqueue(pending)
                 launchNextExportPicker()
             } else {

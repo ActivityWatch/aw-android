@@ -3,6 +3,7 @@ package net.activitywatch.android.fragments
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import android.webkit.WebView
 import androidx.fragment.app.FragmentActivity
@@ -92,6 +93,25 @@ class WebUIFragmentExportLifecycleTest {
             val new = show(activity)
             assertNotNull(shadowOf(activity).nextStartedActivityForResult)
             assertEquals("aw-buckets-export.json", new.exportQueue.inFlight?.filename)
+        }
+    }
+
+    @Test
+    fun `an export that finishes after the state was saved survives a recreated activity`() {
+        val controller = Robolectric.buildActivity(HostActivity::class.java).setup()
+        HeldExportServer("200 OK", "{}").use { server ->
+            startExport(show(controller.get()), server)
+            val state = Bundle()
+            controller.pause().stop().saveInstanceState(state)
+
+            server.release()
+            assertNull(waitFor(timeoutMs = 500) { shadowOf(controller.get()).nextStartedActivityForResult })
+            controller.destroy()
+
+            val recreated = Robolectric.buildActivity(HostActivity::class.java).setup(state).get()
+            val started = shadowOf(recreated).nextStartedActivityForResult
+            assertNotNull("the recreated page must open the save picker", started)
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT, started.intent.action)
         }
     }
 
