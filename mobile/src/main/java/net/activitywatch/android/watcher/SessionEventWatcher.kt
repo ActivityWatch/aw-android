@@ -152,6 +152,14 @@ class SessionEventWatcher(val context: Context) {
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps
 
+        // Save every possible next cursor before inserting. A process death or a later
+        // insert throwing must not leave a stored session without its replay context.
+        if (sessions.isNotEmpty() && !prefs.prepareAppsBehindSessions(
+                sessions.associate { it.startTime to it.behind }
+            )) {
+            Log.w(TAG, "Skipping session batch after failing to save replay context")
+            return 0
+        }
         var eventsSent = 0
         val storedSessions = mutableListOf<AppSession>()
 
@@ -161,9 +169,10 @@ class SessionEventWatcher(val context: Context) {
             if (insertSessionAsEvent(session, storedData)) storedSessions.add(session)
             eventsSent++
         }
-        // Only for a session that is stored: after a failed write, the next read starts from the
-        // session before it and still needs the apps behind that one.
-        storedSessions.lastOrNull()?.let { prefs.setAppsBehindSession(it.startTime, it.behind) }
+        // Only discard the previous cursor's context once the new cursor is durable.
+        storedSessions.lastOrNull()?.let {
+            if (ri.commitEvents()) prefs.setAppsBehindSession(it.startTime, it.behind)
+        }
         
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))

@@ -12,6 +12,7 @@ import net.activitywatch.android.RustInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,7 +41,10 @@ class SplitScreenAcrossReadsTest {
     fun setup() {
         AndroidThreeTen.init(context)
         Datastore.sessions.clear()
+        Datastore.durableSessions.clear()
         Datastore.failWrites = false
+        Datastore.failCommits = false
+        Datastore.throwOnPackage = null
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         shadowOf(appOps).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(),
             context.packageName, AppOpsManager.MODE_ALLOWED)
@@ -90,6 +94,47 @@ class SplitScreenAcrossReadsTest {
         assertStored("video" to 5L, "chat" to 5L, "video" to 50L)
     }
 
+    @Test
+    fun rolledBackBatchKeepsTheContextOfTheDurableCursor() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        Datastore.commit()
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 10, "notes")
+        Datastore.failCommits = true
+        readUsageAt(15)
+        readUsageAt(18)
+        Datastore.restart()
+        Datastore.failCommits = false
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 20, "notes")
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 25, "chat")
+        readUsageAt(60)
+
+        assertStored("video" to 5L, "chat" to 5L, "notes" to 10L, "chat" to 5L, "video" to 35L)
+    }
+
+    @Test
+    fun aLaterInsertThrowingKeepsTheContextOfTheInsertedPrefix() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 10, "notes")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 15, "tool")
+        Datastore.throwOnPackage = "tool"
+        assertThrows(IllegalStateException::class.java) { readUsageAt(18) }
+        // The server can commit a prefix before Android ends the process.
+        Datastore.commit()
+        Datastore.restart()
+        Datastore.throwOnPackage = null
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 20, "tool")
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 25, "notes")
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 30, "chat")
+        readUsageAt(60)
+
+        assertStored("video" to 5L, "chat" to 5L, "notes" to 5L, "tool" to 5L,
+            "notes" to 5L, "chat" to 5L, "video" to 30L)
+    }
+
     private fun assertStored(vararg appMinutes: Pair<String, Long>) {
         assertEquals(
             appMinutes.toList(),
@@ -103,11 +148,31 @@ class SplitScreenAcrossReadsTest {
     class Datastore {
         companion object {
             val sessions = sortedMapOf<String, JSONObject>()
+            val durableSessions = sortedMapOf<String, JSONObject>()
             var failWrites = false
+            var failCommits = false
+            var throwOnPackage: String? = null
+
+            fun commit() {
+                durableSessions.clear()
+                durableSessions.putAll(sessions)
+            }
+
+            fun restart() {
+                sessions.clear()
+                sessions.putAll(durableSessions)
+            }
         }
 
         @Implementation
         fun __constructor__(context: Context?) {}
+
+        @Implementation
+        fun setSetting(key: String, value: String): String {
+            if (failCommits) return """{"error":"commit failed"}"""
+            commit()
+            return "null"
+        }
 
         @Implementation
         fun createBucketsHelper(buckets: Map<String, String>, client: String): Boolean = true
@@ -123,6 +188,7 @@ class SplitScreenAcrossReadsTest {
         fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
             if (failWrites) return false
             if (bucketId != SESSION_BUCKET_ID) return true
+            if (data.optString("package") == throwOnPackage) error("insert failed")
             val before = sessions["$timestamp"]?.getDouble("duration") ?: 0.0
             sessions["$timestamp"] = JSONObject().put("timestamp", "$timestamp")
                 .put("duration", maxOf(before, duration)).put("data", data)

@@ -210,9 +210,11 @@ class RustInterface(context: Context? = null) {
      * It keeps them in an open transaction for up to 15 seconds, and they are lost if the
      * process is killed. Writing a setting commits that transaction before it returns.
      */
-    internal fun commitEvents() {
+    internal fun commitEvents(): Boolean {
         val response = setSetting("androidLastRestart", JSONObject.quote(Instant.now().toString()))
-        writeErrorOf(response)?.let { Log.w(TAG, "Could not commit events: $it") }
+        val error = writeErrorOf(response)
+        error?.let { Log.w(TAG, "Could not commit events: $it") }
+        return error == null
     }
 
     fun sayHello(to: String): String {
