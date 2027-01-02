@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.MainActivity
 import net.activitywatch.android.R
 import net.activitywatch.android.RustInterface
@@ -22,7 +23,7 @@ import net.activitywatch.android.utils.logicalDayWindow
 import com.jakewharton.threetenabp.AndroidThreeTen
 import org.json.JSONArray
 import org.json.JSONObject
-import org.threeten.bp.LocalDateTime
+import org.threeten.bp.Instant
 import org.threeten.bp.LocalTime
 import org.threeten.bp.ZoneId
 import org.threeten.bp.ZonedDateTime
@@ -81,6 +82,8 @@ object CategoryTimeWidgetUpdater {
     internal data class WidgetData(
         val categories: List<Pair<String, Long>>,
         val configuredColors: Map<String, String>,
+        /** When app usage was last read (epoch millis): how current the totals are. */
+        val usageReadAt: Long? = null,
     )
 
     /**
@@ -145,9 +148,12 @@ object CategoryTimeWidgetUpdater {
         // Initialize ThreeTenABP timezone data (required for widgets running in background)
         AndroidThreeTen.init(context)
         val ri = RustInterface(context)
+        // Before the query: a read that finishes in between must not date older totals.
+        val usageReadAt = AWPreferences(context).lastUsageReadAt()
         return WidgetData(
             categories = getCategoryTimesToday(ri),
             configuredColors = parseCategoryColors(ri.getSetting("classes")),
+            usageReadAt = usageReadAt,
         )
     }
 
@@ -212,13 +218,15 @@ object CategoryTimeWidgetUpdater {
             }
         }
 
-        if (data == null) {
-            views.setTextViewText(R.id.widget_timestamp, context.getString(R.string.widget_no_data_yet))
-        } else {
-            val now = LocalDateTime.now()
-            val timestampFormatter = DateTimeFormatter.ofPattern("M/d, HH:mm")
-            views.setTextViewText(R.id.widget_timestamp, timestampFormatter.format(now))
+        // The time of the last usage read, not of this update: most updates only redraw
+        // what is stored, so the current time would make old totals look current.
+        val timestamp = when {
+            data?.usageReadAt != null -> DateTimeFormatter.ofPattern("M/d, HH:mm")
+                .format(Instant.ofEpochMilli(data.usageReadAt).atZone(ZoneId.systemDefault()))
+            categoryData.isEmpty() -> context.getString(R.string.widget_no_data_yet)
+            else -> ""  // totals from before the read time was stored; the next read fills it in
         }
+        views.setTextViewText(R.id.widget_timestamp, timestamp)
 
         // Single tap on widget body → refresh
         val refreshIntent = Intent(context, CategoryTimeWidgetProvider::class.java).apply {

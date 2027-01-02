@@ -2,6 +2,7 @@ package net.activitywatch.android.watcher
 
 import android.content.Context
 import android.util.Log
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.data.AppSession
@@ -161,6 +162,11 @@ class SessionEventWatcher(val context: Context) {
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))
             ri.heartbeatHelper(UNLOCK_BUCKET_ID, instant, 0.0, JSONObject(), 0.0)
+        }
+
+        // Without usage access Android returns an empty history, not an error.
+        if (batch.readAt != null && UsageStatsWatcher.isUsageAllowed(context)) {
+            AWPreferences(context).setLastUsageReadAt(batch.readAt)
         }
         
         Log.i(TAG, "Finished processing events, sent $eventsSent session events and ${unlockTimestamps.size} unlock events")
