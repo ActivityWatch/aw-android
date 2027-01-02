@@ -27,6 +27,7 @@ import net.activitywatch.android.RustInterface
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import net.activitywatch.android.AWPreferences
+import net.activitywatch.android.ServerPort
 import org.json.JSONObject
 
 private fun extractTextByViewId(
@@ -197,7 +198,8 @@ class WebWatcher : AccessibilityService() {
 
     // Returns null when no address could be read, NO_PAGE when the address bar says no page is open.
     // Applies stripProtocol uniformly to whatever extractor matched, so the logged url is
-    // formatted identically no matter which browser/view-variant produced it.
+    // formatted identically no matter which browser/view-variant produced it. Addresses of the
+    // app's own dashboard are stored without their query token.
     private fun extractUrl(packageName: String, event: AccessibilityEvent): String? = when (packageName) {
         "com.android.chrome",
         "app.vanadium.browser" -> extractChromiumUrl(packageName, event)
@@ -221,7 +223,7 @@ class WebWatcher : AccessibilityService() {
             }
         }
         else -> null
-    }?.let(stripProtocol)
+    }?.let { withoutOwnDashboardToken(stripProtocol(it), ServerPort.value) }
 
     private fun refreshDetectedBrowsers() {
         // A hostless https URI matches only generic handlers, not apps claiming their own
