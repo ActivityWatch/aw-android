@@ -40,6 +40,50 @@ class NativeScreenThemeActivityTest {
         checkScreen(SyncSettingsActivity::class.java, "night", "light", Configuration.UI_MODE_NIGHT_NO, R.color.chrome_light)
     }
 
+    @Test
+    fun setWebUiThemeSkipsRedundantPreferenceWrites() {
+        val baseContext = RuntimeEnvironment.getApplication()
+        val delegate = AWPreferences(baseContext)
+        delegate.setWebUiTheme("light")
+
+        val editCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val applyCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val countingContext = object : android.content.ContextWrapper(baseContext) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences {
+                val real = super.getSharedPreferences(name, mode)
+                return object : android.content.SharedPreferences by real {
+                    override fun edit(): android.content.SharedPreferences.Editor {
+                        editCalls.incrementAndGet()
+                        val realEditor = real.edit()
+                        return object : android.content.SharedPreferences.Editor by realEditor {
+                            override fun putString(
+                                key: String?,
+                                value: String?,
+                            ): android.content.SharedPreferences.Editor = apply {
+                                realEditor.putString(key, value)
+                            }
+
+                            override fun apply() {
+                                applyCalls.incrementAndGet()
+                                realEditor.apply()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val preferences = AWPreferences(countingContext)
+        try {
+            preferences.setWebUiTheme("dark")
+            preferences.setWebUiTheme("dark")
+            preferences.setWebUiTheme("DARK")
+            assertEquals(1, editCalls.get())
+            assertEquals(1, applyCalls.get())
+        } finally {
+            delegate.setWebUiTheme("auto")
+        }
+    }
+
     private fun checkScreen(
         activityClass: Class<out AppCompatActivity>,
         deviceMode: String,

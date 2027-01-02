@@ -262,6 +262,8 @@ class AWPreferences(context: Context) {
     }
 
     fun setWebUiTheme(setting: String) {
-        sharedPreferences.edit().putString("webUiTheme", normalizeWebUiTheme(setting)).apply()
+        val normalized = normalizeWebUiTheme(setting)
+        if (sharedPreferences.getString("webUiTheme", null) == normalized) return
+        sharedPreferences.edit().putString("webUiTheme", normalized).apply()
     }
 }

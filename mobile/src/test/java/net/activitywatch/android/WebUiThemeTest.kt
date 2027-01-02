@@ -124,4 +124,16 @@ class WebUiThemeTest {
             dark.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK,
         )
     }
+
+    @Test
+    fun themeHookFiltersHeadObserverToStylesheetLinks() {
+        val executableLines = ANDROID_THEME_HOOK_JS
+            .lineSequence()
+            .map { it.trim() }
+            .filterNot { it.startsWith("//") }
+            .joinToString("\n")
+        assertTrue(executableLines.contains("'LINK'"))
+        assertTrue(executableLines.contains("attributeFilter"))
+        assertFalse(executableLines.contains("new MutationObserver(notify).observe(document.head"))
+    }
 }
