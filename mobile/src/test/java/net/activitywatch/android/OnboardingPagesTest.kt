@@ -11,6 +11,7 @@ import android.widget.TextView
 import androidx.core.view.descendants
 import com.google.android.material.divider.MaterialDivider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,6 +38,15 @@ class OnboardingPagesTest {
 
         assertTrue(message, "private and Incognito tabs" in message)
         assertTrue(message, "\"${context.getString(R.string.pause_live_collection)}\"" in message)
+    }
+
+    // The database is in Android backups and in the sync folder (aw-android#512).
+    @Test
+    fun browserDisclosureNamesCopiesOutsideTheDevice() {
+        val message = RuntimeEnvironment.getApplication().getString(R.string.accessibility_disclosure_message)
+
+        assertFalse(message, "only on your device" in message)
+        assertTrue(message, "Android backup" in message && "sync" in message)
     }
 
     // MaterialDivider's own default color needs a Material theme. The onboarding theme is an
