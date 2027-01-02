@@ -294,6 +294,31 @@ internal class ExportSaveQueue {
     val isEmpty: Boolean get() = queue.isEmpty()
 }
 
+/**
+ * Finished exports whose page was replaced while they were being prepared. The page on screen
+ * takes them, or the next one to resume (aw-android#550). Main thread only.
+ */
+internal object OrphanedExports {
+    private val waiting = ArrayDeque<PendingExport>()
+    private var onArrival: (() -> Unit)? = null
+
+    fun add(export: PendingExport) {
+        waiting.add(export)
+        onArrival?.invoke()
+    }
+
+    fun take(): PendingExport? = waiting.removeFirstOrNull()
+
+    /** [callback] runs for each later arrival, until [unsubscribe] or another page subscribes. */
+    fun subscribe(callback: () -> Unit) {
+        onArrival = callback
+    }
+
+    fun unsubscribe(callback: () -> Unit) {
+        if (onArrival === callback) onArrival = null
+    }
+}
+
 internal fun writeExportSnapshot(outState: Bundle, snapshot: ExportQueueSnapshot) {
     outState.putStringArrayList(
         STATE_EXPORT_PATHS,
@@ -407,11 +432,16 @@ internal fun sanitizeExportFilename(filename: String): String {
 }
 
 /**
- * WebView's default (no WebChromeClient) file picker is camera/gallery.
- * Category import uses `<input type="file">` with no `accept`, so an untyped
- * input must open a generic document picker (aw-android#247).
+ * WebView's default (no WebChromeClient) file picker is camera/gallery, so an
+ * `<input type="file">` without `accept` must open a generic document picker (aw-android#247).
+ *
+ * The picker filters by MIME type only. A page that accepts an extension, as category import
+ * does with `.json,application/json`, therefore gets every file: the extension itself matches
+ * nothing, and a `.json` file is often reported as `application/octet-stream` (usual on
+ * Android 9 and older), which would grey it out (aw-android#549). The page checks the file.
  */
 internal fun resolvedFileChooserMimeTypes(acceptTypes: Array<String>?): List<String> {
+    if (acceptTypes.orEmpty().any { it.trim().startsWith(".") }) return listOf("*/*")
     val types = acceptTypes.orEmpty().filter { it.isNotBlank() && it != "*/*" }
     return types.ifEmpty { listOf("*/*") }
 }
@@ -487,6 +517,12 @@ class WebUIFragment : Fragment() {
     }
     @VisibleForTesting
     internal val exportQueue = ExportSaveQueue()
+    private val adoptOrphanedExports: () -> Unit = {
+        generateSequence { OrphanedExports.take() }.forEach { exportQueue.enqueue(it) }
+        launchNextExportPicker()
+    }
+    // Outlives the attachment: an export can finish after the page is gone.
+    private var appContext: Context? = null
     // Each main-frame document starts hidden and is revealed only once it has
     // both finished loading and applied its theme (aw-android#300).
     private var navigationId = 0L
@@ -532,9 +568,13 @@ class WebUIFragment : Fragment() {
         // them here; if a picker is still open, inFlight is set. Not in onStart(): the
         // lifecycle only reaches STARTED after onStart() returns, so launchNextExportPicker()
         // would still refuse.
-        if (exportQueue.inFlight == null) {
-            launchNextExportPicker()
-        }
+        OrphanedExports.subscribe(adoptOrphanedExports)
+        adoptOrphanedExports()
+    }
+
+    override fun onPause() {
+        OrphanedExports.unsubscribe(adoptOrphanedExports)
+        super.onPause()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -748,7 +788,7 @@ class WebUIFragment : Fragment() {
      * JS-bridge callbacks and background fetch completions must not use
      * `view?.post`: a detached view drops the runnable, so a finished export
      * is never queued and the cache file leaks. The fragment Handler still
-     * fires after the view is gone; callers then enqueue or delete.
+     * fires after the view is gone; callers then enqueue or hand over.
      */
     private fun postToUi(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -914,7 +954,7 @@ class WebUIFragment : Fragment() {
         val safeName = sanitizeExportFilename(filename)
         val resolvedMime = inferExportMimeType(safeName, mimeType)
         Log.i(TAG, "Export save requested: $safeName ($resolvedMime, ${content.length} chars)")
-        val cacheDir = context?.applicationContext?.cacheDir ?: return
+        val cacheDir = appContext?.cacheDir ?: return
         val pending = try {
             PendingExport(safeName, resolvedMime, persistExportPayload(cacheDir, content))
         } catch (e: Exception) {
@@ -931,10 +971,9 @@ class WebUIFragment : Fragment() {
     }
 
     private fun notifyExportFailed() {
+        val ctx = appContext ?: return
         postToUi {
-            if (isAdded) {
-                showExportToast(getString(R.string.export_save_failed), long = true)
-            }
+            Toast.makeText(ctx, R.string.export_save_failed, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -944,7 +983,7 @@ class WebUIFragment : Fragment() {
                 exportQueue.enqueue(pending)
                 launchNextExportPicker()
             } else {
-                pending.deleteCache()
+                OrphanedExports.add(pending)
             }
         }
     }
@@ -1039,6 +1078,7 @@ class WebUIFragment : Fragment() {
 
     override fun onAttach(context: Context) {
         super.onAttach(context)
+        appContext = context.applicationContext
         if (context is OnFragmentInteractionListener) {
             listener = context
         } else {

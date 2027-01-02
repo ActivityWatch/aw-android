@@ -28,6 +28,16 @@ class WebUIFragmentTest {
     }
 
     @Test
+    fun `an accepted file extension opens the picker for every file`() {
+        // What category import asks for. Android 9 reports .json files as octet-stream.
+        assertEquals(
+            listOf("*/*"),
+            resolvedFileChooserMimeTypes(arrayOf(".json", "application/json")),
+        )
+        assertEquals(listOf("*/*"), resolvedFileChooserMimeTypes(arrayOf("application/json", " .json")))
+    }
+
+    @Test
     fun `treats local embedded server hosts as internal`() {
         // http variants
         assertTrue(isEmbeddedActivityWatchUrl("http://127.0.0.1:5600/#/settings/"))
