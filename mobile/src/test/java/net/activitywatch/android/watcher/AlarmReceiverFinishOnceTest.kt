@@ -1,6 +1,10 @@
 package net.activitywatch.android.watcher
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -75,5 +79,79 @@ class AlarmReceiverFinishOnceTest {
         assertTrue(uncaught.isEmpty())
         assertEquals(1, logged.size)
         assertSame(failure, logged.single().second)
+    }
+
+    @Test
+    fun blockingHeartbeatPastBudget_finishesBroadcastOnTimeWhileDetachedWorkContinues() = runBlocking {
+        val finished = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val start = System.nanoTime()
+
+        val job = launchAlarmHeartbeats(
+            finish = { finished.countDown() },
+            budgetMs = 150L,
+            scope = scope(),
+            log = log,
+            work = {
+                // Non-cancellable block, modelling JNI / DatastoreStartup.awaitReady().
+                release.await()
+                completed.countDown()
+            },
+        )
+
+        try {
+            assertTrue("Broadcast must finish within timeout budget", finished.await(2, TimeUnit.SECONDS))
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+            assertTrue("Broadcast finished too late (${elapsedMs} ms)", elapsedMs < 1500)
+            job.join()
+            assertEquals(1L, completed.count)
+            assertTrue(logged.any { it.second is TimeoutException })
+        } finally {
+            release.countDown()
+        }
+        assertTrue("Detached ingest must still complete after broadcast finishes", completed.await(2, TimeUnit.SECONDS))
+        assertTrue(uncaught.isEmpty())
+    }
+
+    @Test
+    fun blockingHeartbeatPastBudget_logsLateUnsatisfiedLinkErrorAndFinishesOnce() = runBlocking {
+        val finishCalls = AtomicInteger(0)
+        val finished = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val errorLogged = CountDownLatch(1)
+        val linkError = UnsatisfiedLinkError("missing libaw_server")
+        val trackingLog: (String, Throwable?) -> Unit = { msg, err ->
+            logged.add(msg to err)
+            if (err === linkError) {
+                errorLogged.countDown()
+            }
+        }
+
+        val job = launchAlarmHeartbeats(
+            finish = {
+                finishCalls.incrementAndGet()
+                finished.countDown()
+            },
+            budgetMs = 150L,
+            scope = scope(),
+            log = trackingLog,
+            work = {
+                release.await()
+                throw linkError
+            },
+        )
+
+        try {
+            assertTrue("Broadcast must finish within timeout budget", finished.await(2, TimeUnit.SECONDS))
+            job.join()
+        } finally {
+            release.countDown()
+        }
+
+        assertTrue("Late UnsatisfiedLinkError must be logged", errorLogged.await(2, TimeUnit.SECONDS))
+        assertEquals(1, finishCalls.get())
+        assertTrue(logged.any { it.second === linkError })
+        assertTrue(uncaught.isEmpty())
     }
 }

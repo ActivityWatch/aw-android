@@ -7,10 +7,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.SYNC_INTERVAL_MS
 import net.activitywatch.android.widget.AsyncBroadcast
@@ -18,19 +22,44 @@ import net.activitywatch.android.widget.AsyncBroadcast
 private const val TAG = "AlarmReceiver"
 private const val ACTION_SYNC_ALARM = "net.activitywatch.android.SYNC_ALARM"
 
-/** The receiver's heartbeat/completion path, with its existing unbounded IO lifetime. */
+/**
+ * Runs [work] detached on IO while bounding how long `PendingResult` stays open ([budgetMs]),
+ * preventing BroadcastReceiver ANRs when datastore startup or catch-up ingests stall past
+ * Android's 10 s broadcast deadline.
+ */
 internal fun launchAlarmHeartbeats(
     finish: () -> Unit,
-    scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+    budgetMs: Long = AsyncBroadcast.DEFAULT_BUDGET_MS,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     log: (String, Throwable?) -> Unit = { message, error -> Log.e(TAG, message, error); Unit },
     work: suspend () -> Unit,
 ): Job {
     val once = AsyncBroadcast.FinishOnce(finish, log)
     return scope.launch {
+        val handedOff = AtomicBoolean(false)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         try {
-            work()
-        } catch (e: Exception) {
-            log("Failed to send heartbeats from alarm", e)
+            val pending = AsyncBroadcast.detached {
+                try {
+                    work()
+                } catch (t: Throwable) {
+                    failure.set(t)
+                    if (!handedOff.compareAndSet(false, true)) {
+                        log("Detached alarm heartbeat failed after broadcast finished", t)
+                    }
+                }
+            }
+            val done = withTimeoutOrNull(budgetMs) { pending.await() }
+            if (done == null && handedOff.compareAndSet(false, true)) {
+                log(
+                    "Alarm heartbeat exceeded $budgetMs ms; finishing broadcast while ingest continues",
+                    TimeoutException("Alarm heartbeat exceeded $budgetMs ms"),
+                )
+            } else {
+                failure.get()?.let { log("Failed to send heartbeats from alarm", it) }
+            }
+        } catch (t: Throwable) {
+            log("Failed to send heartbeats from alarm", t)
         } finally {
             once.finish()
         }
