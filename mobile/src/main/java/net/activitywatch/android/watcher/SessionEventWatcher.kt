@@ -174,8 +174,15 @@ class SessionEventWatcher(val context: Context) {
         // Only discard older contexts after a commit, and select the actual stored cursor:
         // an automatic batch commit may have rolled back previously accepted inserts.
         if (storedSessions.isNotEmpty() && ri.commitEvents()) {
-            getLastEvent(SESSION_BUCKET_ID)?.let(::eventStart)?.toEpochMilli()?.let { durableStart ->
-                prefs.setAppsBehindSession(durableStart, prefs.appsBehindSession(durableStart))
+            val durableStart = try {
+                getLastEvent(SESSION_BUCKET_ID)?.let(::eventStart)?.toEpochMilli()
+            } catch (e: Exception) {
+                // Cleanup is optional: retain all contexts if the durable cursor is unreadable.
+                Log.w(TAG, "Keeping replay contexts after failing to read committed session", e)
+                null
+            }
+            durableStart?.let {
+                prefs.setAppsBehindSession(it, prefs.appsBehindSession(it))
             }
         }
         

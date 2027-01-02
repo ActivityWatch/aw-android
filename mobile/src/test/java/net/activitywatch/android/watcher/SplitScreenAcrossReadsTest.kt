@@ -7,9 +7,11 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.SystemClock
 import com.jakewharton.threetenabp.AndroidThreeTen
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -44,6 +46,8 @@ class SplitScreenAcrossReadsTest {
         Datastore.durableSessions.clear()
         Datastore.failWrites = false
         Datastore.failCommits = false
+        Datastore.failReadAfterCommit = false
+        Datastore.failNextSessionRead = false
         Datastore.throwOnPackage = null
         Datastore.rollbackAfterPackage = null
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
@@ -137,6 +141,28 @@ class SplitScreenAcrossReadsTest {
     }
 
     @Test
+    fun failedCleanupReadKeepsContextsAndDoesNotInterruptCollection() {
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
+        readUsageAt(8)
+        happened(UsageEvents.Event.ACTIVITY_RESUMED, 10, "notes")
+        Datastore.failReadAfterCommit = true
+        assertEquals(2, readUsageAt(15))
+        val prefs = AWPreferences(context)
+        assertEquals(mapOf("video" to "video.Main"), prefs.appsBehindSession(start + 5 * 60_000L))
+        assertEquals(mapOf("video" to "video.Main", "chat" to "chat.Main"),
+            prefs.appsBehindSession(start + 10 * 60_000L))
+
+        Datastore.failReadAfterCommit = false
+        Datastore.restart()
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 20, "notes")
+        happened(UsageEvents.Event.ACTIVITY_PAUSED, 25, "chat")
+        readUsageAt(60)
+
+        assertStored("video" to 5L, "chat" to 5L, "notes" to 10L, "chat" to 5L, "video" to 35L)
+    }
+
+    @Test
     fun automaticCommitRollbackBeforeTheForcedCommitKeepsTheActualCursorContext() {
         happened(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video")
         happened(UsageEvents.Event.ACTIVITY_RESUMED, 5, "chat")
@@ -171,6 +197,8 @@ class SplitScreenAcrossReadsTest {
             val durableSessions = sortedMapOf<String, JSONObject>()
             var failWrites = false
             var failCommits = false
+            var failReadAfterCommit = false
+            var failNextSessionRead = false
             var throwOnPackage: String? = null
             var rollbackAfterPackage: String? = null
 
@@ -192,6 +220,7 @@ class SplitScreenAcrossReadsTest {
         fun setSetting(key: String, value: String): String {
             if (failCommits) return """{"error":"commit failed"}"""
             commit()
+            failNextSessionRead = failReadAfterCommit
             return "ok"
         }
 
@@ -202,8 +231,13 @@ class SplitScreenAcrossReadsTest {
         fun createBucketHelper(bucketId: String, type: String, client: String): Boolean = true
 
         @Implementation
-        fun getEventsJSON(bucketId: String, limit: Int): JSONArray =
-            JSONArray(if (bucketId == SESSION_BUCKET_ID) listOfNotNull(sessions.values.lastOrNull()) else emptyList<Any>())
+        fun getEventsJSON(bucketId: String, limit: Int): JSONArray {
+            if (bucketId == SESSION_BUCKET_ID && failNextSessionRead) {
+                failNextSessionRead = false
+                throw JSONException("datastore read failed after commit")
+            }
+            return JSONArray(if (bucketId == SESSION_BUCKET_ID) listOfNotNull(sessions.values.lastOrNull()) else emptyList<Any>())
+        }
 
         @Implementation
         fun insertEvent(bucketId: String, timestamp: Instant, duration: Double, data: JSONObject): Boolean {
