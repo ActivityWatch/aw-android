@@ -1,6 +1,8 @@
 package net.activitywatch.android.parser
 
 import android.app.usage.UsageEvents
+import kotlin.random.Random
+import net.activitywatch.android.data.AppSession
 import net.activitywatch.android.data.UsageEvent
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -281,6 +283,77 @@ class ForegroundSessionsTest {
             openSessionEnd = now, storedSessionStart = start, sessionsSince = start,
             storedActivity = pkg to cls,
         ) { it }.map { Triple(it.packageName, it.startTime, it.endTime) }
+
+    /** Reads [events] at each of [readTimes], as the watcher does, and returns what is stored. */
+    private fun readInPieces(events: List<UsageEvent>, readTimes: List<Long>): List<Triple<String, Long, Long>> {
+        val stored = sortedMapOf<Long, AppSession>()
+        for (now in readTimes) {
+            val last = stored.values.lastOrNull()
+            val since = last?.startTime ?: 0L
+            parseForegroundSessions(
+                events.filter { it.timeStamp <= now && it.timeStamp >= since - LIFECYCLE_LOOKBACK },
+                openSessionEnd = now, storedSessionStart = last?.startTime, sessionsSince = since,
+                storedActivity = last?.let { it.packageName to it.className },
+                storedBehind = last?.behind.orEmpty(),
+            ) { it }.forEach { stored[it.startTime] = it }
+        }
+        return stored.values.map { Triple(it.packageName, it.startTime, it.endTime) }
+    }
+
+    @Test
+    fun appLeftOpenAfterSplitScreenKeepsCountingAcrossReads() {
+        val events = listOf(
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 0, "video", "Player"),
+            event(UsageEvents.Event.ACTIVITY_RESUMED, 20_000L, "chat", "Main"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, 600_000L, "chat", "Main"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, 600_500L, "chat", "Main"),
+            event(UsageEvents.Event.ACTIVITY_PAUSED, hour, "video", "Player"),
+            event(UsageEvents.Event.ACTIVITY_STOPPED, hour + 500L, "video", "Player"),
+        )
+        val expected = listOf(
+            Triple("video", 0L, 20_000L), Triple("chat", 20_000L, 600_000L), Triple("video", 600_000L, hour),
+        )
+        assertEquals(expected, readInPieces(events, listOf(hour + 1_000L)))
+        assertEquals(expected, readInPieces(events, (1..5L).map { it * 15 * 60_000L }))
+        assertEquals(expected, readInPieces(events, (1..800L).map { it * 5_000L }))
+    }
+
+    @Test
+    fun readingInPiecesStoresTheSameAsOneRead() {
+        // Random use of four apps, with lost PAUSEs, split screens, Recents and screen off.
+        val types = listOf(
+            UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.ACTIVITY_RESUMED,
+            UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_PAUSED,
+        )
+        for (seed in 0 until 2_000) {
+            val random = Random(seed)
+            var time = 0L
+            val events = List(40) {
+                // Further apart than STALE_STOP_WINDOW and than the shortest session kept.
+                time += random.nextLong(12_000L, 300_000L)
+                if (random.nextInt(25) == 0) event(UsageEvents.Event.SCREEN_NON_INTERACTIVE, time)
+                else event(types.random(random), time, "app${random.nextInt(4)}", "Main")
+            }
+            val end = time + 60_000L
+            // At least 2 s after an event, so that no read sees a session that is too short.
+            val reads = events.filter { random.nextInt(3) == 0 }.map { it.timeStamp + random.nextLong(2_000L, 11_000L) }
+            assertEquals("seed $seed", readInPieces(events, listOf(end)), readInPieces(events, reads + end))
+        }
+    }
+
+    @Test
+    fun replayAfterAndroidForgotTheStoredSessionForgetsTheAppsBehindIt() {
+        val daysLater = 20 * 24 * hour
+        val sessions = parseForegroundSessions(
+            listOf(
+                event(UsageEvents.Event.ACTIVITY_RESUMED, daysLater, "mail", "Inbox"),
+                event(UsageEvents.Event.ACTIVITY_PAUSED, daysLater + 10_000L, "mail", "Inbox"),
+            ),
+            openSessionEnd = daysLater + hour, storedSessionStart = 20_000L, sessionsSince = 20_000L,
+            storedActivity = "chat" to "Main", storedBehind = mapOf("video" to "Player"),
+        ) { it }
+        assertEquals(listOf("mail"), sessions.map { it.packageName })
+    }
 
     @Test
     fun replayFromASessionContinuedAfterRecentsExtendsIt() {

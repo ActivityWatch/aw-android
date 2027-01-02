@@ -88,6 +88,20 @@ class AWPreferences(context: Context) {
             .apply()
     }
 
+    // The apps behind the last stored session (AppSession.behind), for the next read. Empty
+    // unless they were stored for the session that started at [sessionStart].
+    fun appsBehindSession(sessionStart: Long): Map<String, String> {
+        val stored = sharedPreferences.getString("appsBehindSession", null) ?: return emptyMap()
+        val lines = stored.split("\n")
+        if (lines.first() != sessionStart.toString()) return emptyMap()
+        return lines.drop(1).associate { it.substringBefore("/") to it.substringAfter("/") }
+    }
+
+    fun setAppsBehindSession(sessionStart: Long, apps: Map<String, String>) {
+        val value = (listOf("$sessionStart") + apps.map { "${it.key}/${it.value}" }).joinToString("\n")
+        sharedPreferences.edit().putString("appsBehindSession", value).apply()
+    }
+
     fun hasMigratedNotifyOptIn(): Boolean {
         return sharedPreferences.getBoolean("hasMigratedNotifyOptIn", false)
     }

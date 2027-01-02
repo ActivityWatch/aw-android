@@ -94,13 +94,15 @@ class SessionParser(private val context: Context) {
      *
      * Unlike the period/day parsers, the sessions include the still-open foreground session,
      * ending now, so time in the current app counts before the user leaves it.
-     * [storedSessionStart] and [storedActivity] are passed through to [parseForegroundSessions].
+     * [storedSessionStart], [storedActivity] and [storedBehind] are passed through to
+     * [parseForegroundSessions].
      */
     fun parseSessionsAndUnlocksSince(
         sessionsSince: Long,
         unlocksSince: Long,
         storedSessionStart: Long? = null,
         storedActivity: Pair<String, String>? = null,
+        storedBehind: Map<String, String> = emptyMap(),
     ): IngestBatch {
         val currentTime = System.currentTimeMillis()
         // Also read just before [sessionsSince]: a PAUSE there explains a later STOPPED.
@@ -136,7 +138,8 @@ class SessionParser(private val context: Context) {
             sessions = parseEventsIntoSessions(
                 rawEvents.sortedBy { it.timeStamp }, currentTime,
                 openSessionEnd = currentTime, storedSessionStart = storedSessionStart,
-                sessionsSince = sessionsSince, storedActivity = storedActivity
+                sessionsSince = sessionsSince, storedActivity = storedActivity,
+                storedBehind = storedBehind
             ),
             unlockTimestamps = unlockTimestamps.sorted()
         )
@@ -222,13 +225,14 @@ class SessionParser(private val context: Context) {
         openSessionEnd: Long? = null,
         storedSessionStart: Long? = null,
         sessionsSince: Long = 0L,
-        storedActivity: Pair<String, String>? = null
+        storedActivity: Pair<String, String>? = null,
+        storedBehind: Map<String, String> = emptyMap()
     ): List<AppSession> {
         // One PackageManager binder call per app rather than per session.
         val appNames = HashMap<String, String>()
         Log.d(TAG, "Parsing ${events.size} events into sessions (foreground state machine)")
         val sessions = parseForegroundSessions(
-            events, openSessionEnd, storedSessionStart, sessionsSince, storedActivity
+            events, openSessionEnd, storedSessionStart, sessionsSince, storedActivity, storedBehind
         ) { pkg ->
             appNames.getOrPut(pkg) { SessionUtils.getAppName(context, pkg) }
         }
@@ -340,6 +344,8 @@ internal const val LIFECYCLE_LOOKBACK = 60_000L
  * dropping it would leave its earlier, shorter stored value in place for good.
  * [storedActivity] is that session's package and class. A replay needs it when the stored
  * session continued an app from behind, because no RESUME marks the start of such a session.
+ * [storedBehind] is that session's [AppSession.behind]. The apps in it were covered before the
+ * replay starts, such as the first app of a split screen, so no event in it shows them.
  *
  * Events before [sessionsSince] never open or close a session. They are only the context
  * [withoutStaleStops] needs.
@@ -350,6 +356,7 @@ internal fun parseForegroundSessions(
     storedSessionStart: Long? = null,
     sessionsSince: Long = 0L,
     storedActivity: Pair<String, String>? = null,
+    storedBehind: Map<String, String> = emptyMap(),
     appName: (packageName: String) -> String,
 ): List<AppSession> {
     val sessions = mutableListOf<AppSession>()
@@ -377,6 +384,8 @@ internal fun parseForegroundSessions(
     // Apps that another app covered without a PAUSE, latest last, with the activity that was
     // in front. Only that one: a replay knows no other, and has to give the same sessions.
     val behind = LinkedHashMap<String, String>()
+    // [behind] when the open session started.
+    var openBehind = emptyMap<String, String>()
     // The open app's activity that resumed last. Once it has paused, an entry left in
     // [resumedActivities] is one whose PAUSE got lost, not an activity still on screen.
     var frontClassName = ""
@@ -398,7 +407,8 @@ internal fun parseForegroundSessions(
                     appName = appName(pkg),
                     className = openClassName,
                     startTime = openStart,
-                    endTime = endTime
+                    endTime = endTime,
+                    behind = openBehind
                 )
             )
         }
@@ -411,6 +421,7 @@ internal fun parseForegroundSessions(
         openClassName = className
         frontClassName = className
         openStart = start
+        openBehind = LinkedHashMap(behind)
         resumedActivities.add(className)
     }
 
@@ -428,6 +439,7 @@ internal fun parseForegroundSessions(
             it.packageName != pkg && (it.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
                 it.eventType == UsageEvents.Event.ACTIVITY_STOPPED)
         }
+        if (uncoveredThen || resumedThen) behind.putAll(storedBehind)
         if (uncoveredThen && !resumedThen) {
             behind[pkg] = className
             continueAppBehind(storedSessionStart)
@@ -455,6 +467,7 @@ internal fun parseForegroundSessions(
                 openClassName = event.className
                 frontClassName = event.className
                 openStart = event.timeStamp
+                openBehind = LinkedHashMap(behind)
                 resumedActivities.add(event.className)
             }
             UsageEvents.Event.ACTIVITY_PAUSED,

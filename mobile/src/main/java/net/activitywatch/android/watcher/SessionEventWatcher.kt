@@ -2,6 +2,7 @@ package net.activitywatch.android.watcher
 
 import android.content.Context
 import android.util.Log
+import net.activitywatch.android.AWPreferences
 import net.activitywatch.android.OffThreadInit
 import net.activitywatch.android.RustInterface
 import net.activitywatch.android.data.AppSession
@@ -138,13 +139,15 @@ class SessionEventWatcher(val context: Context) {
 
         val startTimestamp = nextQueryStartTimestamp()
         val storedStart = lastUpdated?.toEpochMilli()
+        val prefs = AWPreferences(context)
+        val storedBehind = storedStart?.let(prefs::appsBehindSession).orEmpty()
         // Unlocks need their own cursor. Resuming them from the last *session* start
         // re-sent every unlock since then on each run, and the server only merges a
         // heartbeat into the newest event, so all but the last were inserted again.
         val lastUnlock = lastUnlockEvent?.let(::eventStart)
         val storedActivity = lastStoredData?.let { it.optString("package") to it.optString("classname") }
         val batch = sessionParser.parseSessionsAndUnlocksSince(
-            startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity
+            startTimestamp, queryStartAfter(lastUnlock), storedStart, storedActivity, storedBehind
         )
         val sessions = batch.sessions
         val unlockTimestamps = batch.unlockTimestamps
@@ -157,6 +160,7 @@ class SessionEventWatcher(val context: Context) {
             insertSessionAsEvent(session, storedData)
             eventsSent++
         }
+        sessions.lastOrNull()?.let { prefs.setAppsBehindSession(it.startTime, it.behind) }
         
         for (timestamp in unlockTimestamps) {
             val instant = DateTimeUtils.toInstant(java.util.Date(timestamp))

@@ -11,7 +11,12 @@ data class AppSession(
     val className: String = "",
     val startTime: Long,
     val endTime: Long,
-    val durationMs: Long = endTime - startTime
+    val durationMs: Long = endTime - startTime,
+    /**
+     * Apps that were still open behind this one when it started, such as the other app of a
+     * split screen: package to the activity in front, the last covered one last.
+     */
+    val behind: Map<String, String> = emptyMap(),
 ) {
     val durationMinutes: Double get() = durationMs / 60000.0
     val durationHours: Double get() = durationMs / 3600000.0
