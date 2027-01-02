@@ -30,7 +30,7 @@
          must be shown and affirmatively accepted BEFORE directing the user to
          enable the accessibility service. -->
     <string name="accessibility_disclosure_title">Web browsing tracking</string>
-    <string name="accessibility_disclosure_message">To track your web browsing activity, ActivityWatch uses Android\'s Accessibility API to read the URL and page title from your browser while you browse.\n\nThis includes private and Incognito tabs, which ActivityWatch can\'t tell apart from normal ones. To leave them out, first choose \"Pause web and media logging\" in the menu.\n\nThis data is processed and stored only on your device. It is never sent to the ActivityWatch developers or any third party.\n\nIf you agree, enable ActivityWatch under Accessibility settings on the next screen. This is optional — the rest of the app works without it.</string>
+    <string name="accessibility_disclosure_message">To track your web browsing activity, ActivityWatch uses Android\'s Accessibility API to read the URL and page title from your browser while you browse.\n\nThis includes private and Incognito tabs, which ActivityWatch can\'t tell apart from normal ones. To leave them out, first choose \"Pause web and media logging\" in the menu.\n\nThis data is processed and stored on your device. ActivityWatch never sends it to its developers. If you use Android backup or turn on sync, a copy is also stored where you back up or sync to.\n\nIf you agree, enable ActivityWatch under Accessibility settings on the next screen. This is optional — the rest of the app works without it.</string>
     <string name="accessibility_disclosure_agree">Agree</string>
     <string name="accessibility_disclosure_decline">No thanks</string>
 
