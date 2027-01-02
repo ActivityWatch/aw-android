@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import android.system.Os
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
@@ -237,37 +236,12 @@ class SyncInterface(context: Context) {
     }
 
     init {
-        syncDir = resolveSyncDirectory(context).absolutePath
-        Os.setenv("AW_SYNC_DIR", syncDir, true)
-        
-        // Set XDG environment variables to app-writable paths
-        // This is required for aw-client-rust (used by aw-sync) to create lock files
-        val cacheDir = context.cacheDir.absolutePath
-        val filesDir = context.filesDir.absolutePath
-        
-        Os.setenv("XDG_CACHE_HOME", cacheDir, true)
-        Os.setenv("XDG_CONFIG_HOME", "$filesDir/config", true)
-        Os.setenv("XDG_DATA_HOME", "$filesDir/data", true)
-
-        System.loadLibrary("aw_sync")
-        // libaw_sync.so has its own ANDROID_DATA_DIR static; RustInterface.setDataDir
-        // only updates libaw_server.so. Point this copy at filesDir so sync reads
-        // the same config.toml as the embedded server (ActivityWatch/aw-server-rust#666).
-        setDataDir(filesDir)
+        syncDir = NativeRuntime.ensureSyncInitialized(
+            context = appContext,
+            loadLib = { System.loadLibrary("aw_sync") },
+            setDataDir = ::setDataDir,
+        )
         Log.i(TAG, "aw-sync initialized with sync dir: $syncDir")
-    }
-
-    private fun resolveSyncDirectory(context: Context): File {
-        val preferredDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "sync")
-        if (preferredDir.exists() || preferredDir.mkdirs()) {
-            return preferredDir
-        }
-
-        val fallbackDir = File(context.filesDir, "sync")
-        if (!fallbackDir.exists() && !fallbackDir.mkdirs()) {
-            Log.e(TAG, "Failed to create sync directory: ${fallbackDir.absolutePath}")
-        }
-        return fallbackDir
     }
     
     // Native JNI functions
